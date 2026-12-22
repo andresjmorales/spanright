@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { getLayoutFromHash } from '../urlLayout'
 import type { LayoutEntry } from '../urlLayout'
 
@@ -24,11 +25,18 @@ function ReadOnlyLayoutSummary({ monitors }: { monitors: LayoutEntry[] }) {
   )
 }
 
+function subscribeToHash(onChange: () => void) {
+  window.addEventListener('hashchange', onChange)
+  return () => window.removeEventListener('hashchange', onChange)
+}
+
 export default function MobileShell({
   onOpenFullEditor,
 }: {
   onOpenFullEditor: () => void
 }) {
+  // Another share link opened in this tab only changes the hash
+  useSyncExternalStore(subscribeToHash, () => window.location.hash)
   const layoutFromUrl = getLayoutFromHash()
   const monitorsFromUrl = layoutFromUrl?.monitors ?? null
 

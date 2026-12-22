@@ -187,9 +187,10 @@ export default function MonitorPresetsSidebar() {
   )
 
   // Group presets
+  const isUltrawide = (p: MonitorPreset) => p.resolutionX / p.resolutionY > 2
   const laptops = filteredBuiltIn.filter(p => p.diagonal < 20)
-  const standard = filteredBuiltIn.filter(p => p.diagonal >= 20 && p.aspectRatio[0] === 16)
-  const ultrawides = filteredBuiltIn.filter(p => p.aspectRatio[0] >= 21)
+  const standard = filteredBuiltIn.filter(p => p.diagonal >= 20 && !isUltrawide(p))
+  const ultrawides = filteredBuiltIn.filter(p => p.diagonal >= 20 && isUltrawide(p))
 
   const collapsed = state.presetsSidebarCollapsed
   const groupExpanded = state.presetsGroupExpanded

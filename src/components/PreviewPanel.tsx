@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, typ
 import { useStore } from '../store'
 import { useToast } from './Toast'
 import { generateOutput, computeOutputLayout, type OutputResult, type OutputLayout } from '../generateOutput'
-import { getMonitorDisplayName } from '../utils'
+import { buildMonitorZip, canvasToBlob, downloadBlob } from '../exportImages'
+import { getCoverRect, getMonitorDisplayName, getMonitorsBoundingBox, getSourceImageAspect } from '../utils'
 import { IconEyedropper } from '../icons'
 import type { FillMode, Monitor, SourceImage, WindowsMonitorPosition } from '../types'
 
@@ -62,6 +63,8 @@ export default function PreviewPanel() {
   const [isGenerating, setIsGenerating] = useState(() => !output && state.monitors.length > 0)
   const [showDownloadDialog, setShowDownloadDialog] = useState(false)
   const [downloadFilename, setDownloadFilename] = useState('')
+  const [perMonitor, setPerMonitor] = useState(false)
+  const [isExporting, setIsExporting] = useState(false)
   const [showEmptyAreaOptions, setShowEmptyAreaOptions] = useState(false)
   const downloadPopoverRef = useRef<HTMLDivElement>(null)
   const emptyAreaPopoverRef = useRef<HTMLDivElement>(null)
@@ -102,10 +105,10 @@ export default function PreviewPanel() {
   }, [inputs])
 
   /** What the canvas shows: fresh output, else the dimmed previous preview, else a layout skeleton. */
-  const displayed: OutputResult | null = output ?? stalePreview
+  const displayed: OutputResult | null = output?.tooLarge ? null : output ?? stalePreview
   const showingPlaceholder = !output
   /** Header info, available as soon as the layout is known. */
-  const info = output ?? stalePreview ?? (layout ? { ...layout, hasEmptyArea: false, hasUncoveredMonitorArea: false } : null)
+  const info = output ?? stalePreview ?? (layout ? { ...layout, hasEmptyArea: false, hasUncoveredMonitorArea: false, tooLarge: false } : null)
 
   // Draw preview. Layout effect so the first paint after switching tabs already has content.
   useLayoutEffect(() => {
@@ -233,26 +236,36 @@ export default function PreviewPanel() {
 
   const effectiveFormat = state.fillMode === 'transparent' ? 'png' : state.outputFormat
 
-  const doDownload = useCallback((filename: string) => {
+  const doDownload = useCallback(async (filename: string) => {
     if (!output) return
-    const mimeType = effectiveFormat === 'png' ? 'image/png' : 'image/jpeg'
-    const quality = effectiveFormat === 'jpeg' ? state.jpegQuality / 100 : undefined
     const cleanName = filename.trim() || getDefaultFilename()
-
-    output.canvas.toBlob((blob) => {
-      if (!blob) return
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `${cleanName}.${effectiveFormat}`
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
-      toast.success('Wallpaper downloaded')
-    }, mimeType, quality)
+    const asZip = perMonitor && output.monitors.length > 1
     setShowDownloadDialog(false)
-  }, [output, effectiveFormat, state.jpegQuality, getDefaultFilename, toast])
+    setIsExporting(true)
+    try {
+      const blob = asZip
+        ? await buildMonitorZip(output, effectiveFormat, state.jpegQuality)
+        : await canvasToBlob(output.canvas, effectiveFormat, state.jpegQuality)
+      if (!blob) throw new Error('Encoding failed')
+      downloadBlob(blob, `${cleanName}.${asZip ? 'zip' : effectiveFormat}`)
+      toast.success(asZip ? `Downloaded ${output.monitors.length} images` : 'Wallpaper downloaded')
+    } catch {
+      toast.warning(`Export failed: this browser couldn't create a ${output.width}×${output.height} image`)
+    } finally {
+      setIsExporting(false)
+    }
+  }, [output, perMonitor, effectiveFormat, state.jpegQuality, getDefaultFilename, toast])
+
+  /** Part of a screen would show fill instead of the picture. */
+  const showUncovered = !!output && state.images.length > 0 && output.hasUncoveredMonitorArea
+  const onlyImage = state.images.length === 1 ? state.images[0] : null
+  const coverAllMonitors = () => {
+    if (!onlyImage) return
+    const { minX, minY, width, height } = getMonitorsBoundingBox(state.monitors)
+    const next = getCoverRect(getSourceImageAspect(onlyImage), { x: minX, y: minY, width, height })
+    dispatch({ type: 'SET_IMAGE_TRANSFORM', id: onlyImage.id, x: next.x, y: next.y, physicalWidth: next.width, physicalHeight: next.height })
+    toast.success('Image sized to cover your monitors')
+  }
 
   if (state.monitors.length === 0) {
     return (
@@ -421,18 +434,18 @@ export default function PreviewPanel() {
             <div className="relative" ref={downloadPopoverRef}>
               <button
                 onClick={openDownloadDialog}
-                disabled={state.images.length === 0 || !output}
+                disabled={state.images.length === 0 || !output || output.tooLarge || isExporting}
                 className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-700 disabled:text-gray-500 text-white text-xs py-1 px-2.5 rounded border border-gray-600 disabled:border-gray-700 transition-colors flex items-center gap-1.5"
               >
                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
                 </svg>
-                Download
+                {isExporting ? 'Exporting…' : 'Download'}
               </button>
               {showDownloadDialog && (
                 <form
                   className="absolute right-0 top-full mt-2 w-80 bg-gray-900 border border-gray-700 rounded-lg shadow-2xl p-3 z-50"
-                  onSubmit={(e: FormEvent) => { e.preventDefault(); doDownload(downloadFilename) }}
+                  onSubmit={(e: FormEvent) => { e.preventDefault(); void doDownload(downloadFilename) }}
                 >
                   <div className="text-xs font-medium text-gray-400 mb-2">Save as</div>
                   <div className="flex items-center gap-2">
@@ -444,8 +457,31 @@ export default function PreviewPanel() {
                       className="flex-1 bg-gray-800 border border-gray-600 focus:border-blue-500 rounded px-2.5 py-1.5 text-sm text-gray-100 outline-none transition-colors"
                       placeholder="filename"
                     />
-                    <span className="text-xs text-gray-500 shrink-0">.{effectiveFormat}</span>
+                    <span className="text-xs text-gray-500 shrink-0">.{perMonitor && state.monitors.length > 1 ? 'zip' : effectiveFormat}</span>
                   </div>
+                  {state.monitors.length > 1 && (
+                    <fieldset className="mt-3 space-y-1.5">
+                      <legend className="sr-only">What to download</legend>
+                      {[
+                        { value: false, label: 'One image across all monitors', hint: 'Windows (Span), GNOME (spanned)' },
+                        { value: true, label: 'One image per monitor', hint: 'macOS, KDE and others. Downloads a .zip' },
+                      ].map(opt => (
+                        <label key={opt.label} className="flex items-start gap-2 cursor-pointer">
+                          <input
+                            type="radio"
+                            name="download-scope"
+                            checked={perMonitor === opt.value}
+                            onChange={() => setPerMonitor(opt.value)}
+                            className="mt-0.5 accent-blue-500"
+                          />
+                          <span className="text-xs text-gray-200">
+                            {opt.label}
+                            <span className="block text-[11px] text-gray-400">{opt.hint}</span>
+                          </span>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
                   <div className="flex justify-end gap-2 mt-2.5">
                     <button
                       type="button"
@@ -468,7 +504,25 @@ export default function PreviewPanel() {
         )}
       </div>
 
-
+      {output?.tooLarge && (
+        <div role="alert" className="px-4 py-2 bg-red-950/60 border-b border-red-800/50 text-xs text-red-200 shrink-0">
+          This wallpaper would be {output.width}×{output.height} px, which is more than this browser can create. Check the monitor resolutions and the gaps in your virtual layout.
+        </div>
+      )}
+      {showUncovered && !output?.tooLarge && (
+        <div role="status" className="px-4 py-2 bg-amber-950/70 border-b border-amber-700/50 text-xs text-amber-200 shrink-0 flex items-center gap-3 flex-wrap">
+          <span>Part of a monitor isn&apos;t covered by your image, so it will show the fill instead.</span>
+          {onlyImage && (
+            <button
+              type="button"
+              onClick={coverAllMonitors}
+              className="text-amber-100 border border-amber-600/60 hover:bg-amber-900/60 rounded px-2 py-0.5 transition-colors"
+            >
+              Size image to cover
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Preview canvas — background matches canvas workspace (#0a0a1a) so empty area stands out */}
       <div ref={containerRef} className="flex-1 flex items-center justify-center p-8 overflow-auto bg-[#12122a]">

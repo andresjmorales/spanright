@@ -4,6 +4,8 @@ import type { SavedConfig } from './types'
 export const LAYOUT_MIN_DIAGONAL = 5
 export const LAYOUT_MAX_DIAGONAL = 120
 export const LAYOUT_MAX_ASPECT_RATIO = 10
+/** Per side; comfortably above 8K-wide double panels. */
+export const LAYOUT_MAX_RESOLUTION = 16384
 
 export type LayoutMonitorEntry = SavedConfig['monitors'][number]
 
@@ -40,6 +42,9 @@ export function validateLayoutMonitor(
   }
   if (!Number.isFinite(resX) || !Number.isFinite(resY) || resX < 1 || resY < 1) {
     return { valid: false, error: `${label}: resolution must be positive numbers.` }
+  }
+  if (resX > LAYOUT_MAX_RESOLUTION || resY > LAYOUT_MAX_RESOLUTION) {
+    return { valid: false, error: `${label}: resolution cannot exceed ${LAYOUT_MAX_RESOLUTION} px per side.` }
   }
   const physicalX = Number(mon.physicalX)
   const physicalY = Number(mon.physicalY)

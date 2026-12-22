@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CALIBRATE_REPO_URL } from '../appConstants'
+import { useEscapeKey } from '../useEscapeKey'
 
 interface TroubleshootingGuideProps {
   onClose: () => void
@@ -98,7 +99,7 @@ function WindowsContent() {
           >
             Spanright Calibrate
           </a>
-          {' '}is a Windows desktop app that reads your monitors via EDID, guides you through an interactive on-screen alignment (using colored overlay lines), and measures the exact physical gaps between your displays. It then exports directly into Spanright, so there's no manual measuring.
+          {' '}is a desktop app for Windows and Linux that reads your monitors via EDID, guides you through an interactive on-screen alignment (using colored overlay lines), and measures the exact physical gaps between your displays. It then exports directly into Spanright, so there's no manual measuring.
         </p>
       </div>
 
@@ -188,7 +189,7 @@ function MacOSContent() {
           </h3>
         </div>
         <p className="text-sm text-gray-300 leading-relaxed">
-          Unlike Windows, macOS doesn't support setting a single image across all displays. You'll need to crop each monitor's region from the Spanright output and set them individually, or use a third-party wallpaper tool that supports multi-monitor spanning.
+          Unlike Windows, macOS doesn't support setting a single image across all displays. In Preview &amp; Export, choose <strong className="text-blue-300">One image per monitor</strong> when downloading, then set each image on its display.
         </p>
       </div>
 
@@ -216,16 +217,16 @@ function MacOSContent() {
 
         <AccordionSection title="How do I set the wallpaper from Spanright's output?">
           <p className="text-sm text-gray-300 leading-relaxed">
-            Since macOS sets wallpapers per-display, you'll need to crop the Spanright output for each monitor:
+            Since macOS sets wallpapers per-display, download one image per monitor:
           </p>
           <ol className="text-sm text-gray-300 leading-relaxed list-decimal list-inside space-y-1.5 ml-1">
-            <li>Open the downloaded image in <strong className="text-gray-100">Preview</strong> or an image editor.</li>
-            <li>For each monitor, crop the region matching that monitor's position and resolution in the output image.</li>
+            <li>In <strong className="text-gray-100">Preview &amp; Export</strong>, click Download and choose <strong className="text-gray-100">One image per monitor</strong>.</li>
+            <li>Unzip the download. Each file is named after its monitor, numbered left to right.</li>
             <li>Open <strong className="text-gray-100">System Settings &gt; Wallpaper</strong> (or right-click desktop &gt; Change Wallpaper).</li>
-            <li>Click on each display in the wallpaper settings and assign its cropped image.</li>
+            <li>Click on each display in the wallpaper settings and assign its image.</li>
           </ol>
           <p className="text-xs text-gray-400 leading-relaxed">
-            Third-party tools like <strong className="text-gray-300">Multi Monitor Wallpaper</strong> or <strong className="text-gray-300">Display Maid</strong> can automate this process.
+            Third-party tools like <strong className="text-gray-300">Multi Monitor Wallpaper</strong> can instead span the single full image for you.
           </p>
         </AccordionSection>
 
@@ -281,14 +282,14 @@ function LinuxContent() {
           </p>
           <ul className="text-sm text-gray-300 leading-relaxed list-disc list-inside space-y-1.5 ml-1">
             <li><strong className="text-gray-100">GNOME:</strong> Use <code className="text-gray-300 bg-gray-800 px-1 rounded">gsettings set org.gnome.desktop.background picture-options 'spanned'</code> then set the image URI. Or use <strong className="text-gray-100">Settings &gt; Background</strong> and choose the image. GNOME 42+ supports "Span" in the background settings.</li>
-            <li><strong className="text-gray-100">KDE Plasma:</strong> Right-click the desktop &gt; Configure Desktop &gt; Wallpaper. Some versions support spanning; you may need to set each monitor's portion individually.</li>
+            <li><strong className="text-gray-100">KDE Plasma:</strong> Right-click the desktop &gt; Configure Desktop &gt; Wallpaper. Some versions support spanning; otherwise download one image per monitor and set each individually.</li>
             <li><strong className="text-gray-100">feh (X11):</strong> <code className="text-gray-300 bg-gray-800 px-1 rounded">feh --bg-scale /path/to/wallpaper.png</code> will scale across your combined display area.</li>
             <li><strong className="text-gray-100">nitrogen (X11):</strong> Select the image and choose "Scaled" or "Zoomed" fitting.</li>
             <li><strong className="text-gray-100">swaybg (Wayland/Sway):</strong> <code className="text-gray-300 bg-gray-800 px-1 rounded">swaybg -i /path/to/wallpaper.png -m fill</code></li>
             <li><strong className="text-gray-100">Hyprpaper (Hyprland):</strong> Configure in <code className="text-gray-300 bg-gray-800 px-1 rounded">~/.config/hypr/hyprpaper.conf</code></li>
           </ul>
           <p className="text-xs text-gray-400 leading-relaxed">
-            If your tool doesn't support spanning, crop per-monitor regions from the output (similar to the macOS approach) and set each monitor individually.
+            If your tool doesn't support spanning, choose <strong className="text-gray-300">One image per monitor</strong> when downloading and set each monitor individually.
           </p>
         </AccordionSection>
 
@@ -315,6 +316,7 @@ function LinuxContent() {
 }
 
 export default function TroubleshootingGuide({ onClose }: TroubleshootingGuideProps) {
+  useEscapeKey(onClose)
   const [platform, setPlatform] = useState<Platform>('windows')
 
   return (
@@ -328,6 +330,7 @@ export default function TroubleshootingGuide({ onClose }: TroubleshootingGuidePr
         <button
           onClick={onClose}
           className="absolute top-4 right-4 text-gray-500 hover:text-gray-300 transition-colors z-10"
+          aria-label="Close"
         >
           <svg className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
             <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />

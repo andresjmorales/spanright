@@ -1,10 +1,12 @@
 import { VIDEO_DEMO_URL, CALIBRATE_REPO_URL } from '../appConstants'
+import { useEscapeKey } from '../useEscapeKey'
 
 interface InfoDialogProps {
   onClose: () => void
 }
 
 export default function InfoDialog({ onClose }: InfoDialogProps) {
+  useEscapeKey(onClose)
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       {/* Backdrop */}
@@ -16,6 +18,7 @@ export default function InfoDialog({ onClose }: InfoDialogProps) {
         <button
           onClick={onClose}
           className="absolute top-3 right-3 text-gray-500 hover:text-gray-300 transition-colors z-10"
+          aria-label="Close"
         >
           <svg className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor">
             <path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" clipRule="evenodd" />
@@ -187,7 +190,7 @@ export default function InfoDialog({ onClose }: InfoDialogProps) {
                 >
                   Spanright Calibrate
                 </a>
-                {' '}is a Windows app that visually measures your physical monitor arrangement and imports directly into Spanright.
+                {' '}is an app for Windows and Linux that visually measures your physical monitor arrangement and imports directly into Spanright.
               </p>
             </div>
 

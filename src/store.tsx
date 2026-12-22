@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useReducer, type ReactNode } from 'react'
 import type { Monitor, SourceImage, MonitorPreset, WindowsMonitorPosition, ActiveTab, Bezels, FillMode, SavedImagePosition, SavedWindowsPosition, OutputFormat } from './types'
-import { createMonitor, getMonitorDisplayName, getSourceImageAspect } from './utils'
+import { createMonitor, getMonitorDisplayName } from './utils'
+import type { LayoutMonitorEntry } from './layoutValidation'
+import { currentImagePosition, imageToSavedPosition, type SavedLayoutRef } from './layoutSnapshot'
 
 const MAX_HISTORY = 50
 
@@ -18,6 +20,9 @@ interface UndoableSnapshot {
   windowsArrangement: WindowsMonitorPosition[]
   useWindowsArrangement: boolean
   selectedMonitorId: string | null
+  activeLayoutId: string | null
+  activeLayoutName: string | null
+  loadedLayoutImagePosition: SavedImagePosition | null
   label: string
 }
 
@@ -30,7 +35,7 @@ const DEFAULT_PRESET_GROUP_EXPANDED: Record<PresetGroupId, boolean> = {
   custom: true,
 }
 
-interface State {
+export interface State {
   monitors: Monitor[]
   /** Image layers, bottom to top (index 0 is drawn first). */
   images: SourceImage[]
@@ -66,6 +71,12 @@ interface State {
   presetsGroupExpanded: Record<PresetGroupId, boolean>
   /** Active layout name (set when loading/saving a layout); null = use "_default" for image position bookmark key */
   activeLayoutName: string | null
+  /** Id of the saved layout being edited, so it can be updated in place; null for quick, shared or unsaved layouts. */
+  activeLayoutId: string | null
+  /** Ask the editor to fit the view to the monitors as soon as it is on screen (it knows the canvas size). */
+  pendingFit: boolean
+  /** Layout as last saved or loaded (null = never saved); see hasUnsavedLayoutChanges. */
+  savedLayoutRef: SavedLayoutRef | null
   /** Image position from the current layout (set when loading or saving a layout); used for upload and Apply from layout */
   loadedLayoutImagePosition: SavedImagePosition | null
   // Undo/redo (internal)
@@ -74,7 +85,22 @@ interface State {
   _continuousKey: string | null
 }
 
-type Action =
+/** Everything RESTORE_SESSION puts back. Images are already decoded. */
+export interface RestoredSession {
+  monitors: LayoutMonitorEntry[]
+  images: SourceImage[]
+  windowsArrangement: SavedWindowsPosition[] | null
+  activeLayoutId: string | null
+  activeLayoutName: string | null
+  loadedLayoutImagePosition: SavedImagePosition | null
+  /** The layout had no unsaved changes. */
+  clean: boolean
+  fillMode: FillMode
+  fillSolidColor: string
+  view: { scale: number; x: number; y: number }
+}
+
+export type Action =
   | { type: 'ADD_MONITOR'; preset: MonitorPreset; x: number; y: number; rotation?: 0 | 90; displayName?: string }
   | { type: 'REMOVE_MONITOR'; id: string }
   | { type: 'DUPLICATE_MONITOR'; id: string }
@@ -96,6 +122,8 @@ type Action =
   | { type: 'SET_CANVAS_SCALE'; scale: number }
   | { type: 'PAN_CANVAS'; dx: number; dy: number }
   | { type: 'SET_CANVAS_OFFSET'; x: number; y: number }
+  /** Set zoom and pan together; also settles a pending fit. */
+  | { type: 'SET_VIEW'; scale: number; x: number; y: number }
   | { type: 'TOGGLE_UNIT' }
   | { type: 'TOGGLE_SNAP' }
   | { type: 'TOGGLE_SMART_ALIGN' }
@@ -117,11 +145,15 @@ type Action =
   | { type: 'SET_JPEG_QUALITY'; quality: number }
   | { type: 'ADD_RECENT_CUSTOM_PRESET'; preset: MonitorPreset }
   | { type: 'REMOVE_RECENT_CUSTOM_PRESET'; index: number }
-  | { type: 'SET_ACTIVE_LAYOUT_NAME'; name: string | null }
-  | { type: 'SET_LOADED_LAYOUT_IMAGE_POSITION'; position: SavedImagePosition | null }
-  | { type: 'CLEAR_LOADED_LAYOUT_IMAGE_POSITION' }
+  /** The current layout was written to saved layout `id`. */
+  | { type: 'LAYOUT_SAVED'; id: string; name: string }
+  /** Saved layout `id` was deleted, so the canvas no longer has a stored copy. */
+  | { type: 'LAYOUT_DELETED'; id: string }
+  | { type: 'RESTORE_SESSION'; session: RestoredSession }
+  /** Ends a run of coalesced edits (e.g. on drag end), so the next one is its own undo step. */
+  | { type: 'END_CONTINUOUS_EDIT' }
   // Composite / undo-redo
-  | { type: 'LOAD_LAYOUT'; monitors: { preset: MonitorPreset; physicalX: number; physicalY: number; rotation?: 0 | 90; displayName?: string; bezels?: Bezels }[]; layoutName?: string; imagePosition?: SavedImagePosition | null; windowsArrangement?: SavedWindowsPosition[] | null }
+  | { type: 'LOAD_LAYOUT'; monitors: { preset: MonitorPreset; physicalX: number; physicalY: number; rotation?: 0 | 90; displayName?: string; bezels?: Bezels }[]; layoutId?: string; layoutName?: string; imagePosition?: SavedImagePosition | null; windowsArrangement?: SavedWindowsPosition[] | null }
   | { type: 'UNDO' }
   | { type: 'REDO' }
 
@@ -139,16 +171,6 @@ export function getFocusImage(state: { images: SourceImage[]; selectedImageId: s
 /** Primary image (bottom layer): used for saved/shared image position, blur fill, export filename. */
 export function getPrimaryImage(state: { images: SourceImage[] }): SourceImage | null {
   return state.images[0] ?? null
-}
-
-function imageToSavedPosition(img: SourceImage): SavedImagePosition {
-  return {
-    x: img.physicalX,
-    y: img.physicalY,
-    width: img.physicalWidth,
-    height: img.physicalHeight,
-    aspectRatio: getSourceImageAspect(img),
-  }
 }
 
 function updateImage(state: State, id: string, fn: (img: SourceImage) => SourceImage): State {
@@ -201,7 +223,7 @@ function saveCustomPresets(presets: MonitorPreset[]) {
   }
 }
 
-const initialState: State = {
+export const initialState: State = {
   monitors: [],
   images: [],
   selectedImageId: null,
@@ -227,6 +249,9 @@ const initialState: State = {
   presetsSidebarCollapsed: false,
   presetsGroupExpanded: { ...DEFAULT_PRESET_GROUP_EXPANDED },
   activeLayoutName: null,
+  activeLayoutId: null,
+  savedLayoutRef: null,
+  pendingFit: false,
   loadedLayoutImagePosition: null,
   _undoStack: [],
   _redoStack: [],
@@ -368,6 +393,18 @@ function updateArrangementForMonitors(state: State, monitors: Monitor[]): Window
   }
   const byMonitor = new Map(placed.map(p => [p.wp.monitorId, p.wp]))
   return monitors.map(m => byMonitor.get(m.id)!)
+}
+
+/** Monitors plus their virtual arrangement: the custom one when it matches, else auto-generated. */
+function buildLayout(entries: LayoutMonitorEntry[], custom?: SavedWindowsPosition[] | null) {
+  const monitors = entries.map(m =>
+    createMonitor(m.preset, m.physicalX, m.physicalY, m.rotation ?? 0, m.displayName, m.bezels)
+  )
+  const useWindowsArrangement = Array.isArray(custom) && custom.length === monitors.length
+  const windowsArrangement: WindowsMonitorPosition[] = useWindowsArrangement
+    ? custom.map((wp, i) => ({ monitorId: monitors[i].id, pixelX: wp.pixelX, pixelY: wp.pixelY }))
+    : generateDefaultWindowsArrangement(monitors)
+  return { monitors, windowsArrangement, useWindowsArrangement }
 }
 
 function reducer(state: State, action: Action): State {
@@ -566,33 +603,61 @@ function reducer(state: State, action: Action): State {
         physicalHeight: action.physicalHeight,
       }))
     case 'LOAD_LAYOUT': {
-      const monitors = action.monitors.map(m =>
-        createMonitor(m.preset, m.physicalX, m.physicalY, m.rotation ?? 0, m.displayName, m.bezels)
-      )
-      const hasCustomArrangement = Array.isArray(action.windowsArrangement) && action.windowsArrangement.length === monitors.length
-      const arrangement: WindowsMonitorPosition[] = hasCustomArrangement
-        ? action.windowsArrangement!.map((wp, i) => ({
-            monitorId: monitors[i].id,
-            pixelX: wp.pixelX,
-            pixelY: wp.pixelY,
-          }))
-        : generateDefaultWindowsArrangement(monitors)
+      const layout = buildLayout(action.monitors, action.windowsArrangement)
+      const imagePosition = action.imagePosition ?? null
       return {
         ...state,
-        monitors,
+        ...layout,
         selectedMonitorId: null,
-        windowsArrangement: arrangement,
-        useWindowsArrangement: hasCustomArrangement,
-        activeLayoutName: action.layoutName ?? state.activeLayoutName,
-        loadedLayoutImagePosition: action.imagePosition ?? null,
+        activeLayoutId: action.layoutId ?? null,
+        activeLayoutName: action.layoutName ?? null,
+        loadedLayoutImagePosition: imagePosition,
+        // A layout from a link has no name and isn't stored anywhere yet, so it counts as unsaved
+        savedLayoutRef: action.layoutName ? { ...layout, imagePosition } : null,
+        pendingFit: true,
       }
     }
-    case 'SET_ACTIVE_LAYOUT_NAME':
-      return { ...state, activeLayoutName: action.name }
-    case 'SET_LOADED_LAYOUT_IMAGE_POSITION':
-      return { ...state, loadedLayoutImagePosition: action.position }
-    case 'CLEAR_LOADED_LAYOUT_IMAGE_POSITION':
-      return { ...state, loadedLayoutImagePosition: null }
+    case 'LAYOUT_SAVED': {
+      const imagePosition = currentImagePosition(state)
+      return {
+        ...state,
+        activeLayoutId: action.id,
+        activeLayoutName: action.name,
+        loadedLayoutImagePosition: imagePosition,
+        savedLayoutRef: {
+          monitors: state.monitors,
+          windowsArrangement: state.windowsArrangement,
+          useWindowsArrangement: state.useWindowsArrangement,
+          imagePosition,
+        },
+        // Undo/redo within this layout should stay attached to what it was just saved as
+        _undoStack: relabelLayout(state._undoStack, action.id, action.name),
+        _redoStack: relabelLayout(state._redoStack, action.id, action.name),
+      }
+    }
+    case 'LAYOUT_DELETED':
+      return state.activeLayoutId === action.id ? { ...state, activeLayoutId: null, savedLayoutRef: null } : state
+    case 'RESTORE_SESSION': {
+      const { session } = action
+      const layout = buildLayout(session.monitors, session.windowsArrangement)
+      const restored: State = {
+        ...state,
+        ...layout,
+        images: session.images,
+        activeLayoutId: session.activeLayoutId,
+        activeLayoutName: session.activeLayoutName,
+        loadedLayoutImagePosition: session.loadedLayoutImagePosition,
+        fillMode: session.fillMode,
+        fillSolidColor: session.fillSolidColor,
+        canvasScale: Math.max(CANVAS_SCALE_MIN, Math.min(CANVAS_SCALE_MAX, session.view.scale)),
+        canvasOffsetX: session.view.x,
+        canvasOffsetY: session.view.y,
+      }
+      return {
+        ...restored,
+        savedLayoutRef: session.clean ? { ...layout, imagePosition: currentImagePosition(restored) } : null,
+      }
+    }
     case 'SET_CANVAS_SCALE':
       return { ...state, canvasScale: Math.max(CANVAS_SCALE_MIN, Math.min(CANVAS_SCALE_MAX, action.scale)) }
     case 'PAN_CANVAS':
@@ -603,6 +668,14 @@ function reducer(state: State, action: Action): State {
       }
     case 'SET_CANVAS_OFFSET':
       return { ...state, canvasOffsetX: action.x, canvasOffsetY: action.y }
+    case 'SET_VIEW':
+      return {
+        ...state,
+        canvasScale: Math.max(CANVAS_SCALE_MIN, Math.min(CANVAS_SCALE_MAX, action.scale)),
+        canvasOffsetX: action.x,
+        canvasOffsetY: action.y,
+        pendingFit: false,
+      }
     case 'TOGGLE_UNIT': {
       const next = state.unit === 'inches' ? 'cm' : 'inches'
       try {
@@ -694,6 +767,17 @@ function reducer(state: State, action: Action): State {
 
 // --- Undo/redo machinery ---
 
+const LOAD_LAYOUT_LABEL = 'Load layout'
+
+/**
+ * Point the history entries that belong to the current layout at saved layout `id`: everything from
+ * the top of the stack down to the last layout load (which crosses into a different layout).
+ */
+function relabelLayout(stack: UndoableSnapshot[], id: string, name: string): UndoableSnapshot[] {
+  const boundary = stack.findLastIndex(s => s.label === LOAD_LAYOUT_LABEL)
+  return stack.map((s, i) => i > boundary ? { ...s, activeLayoutId: id, activeLayoutName: name } : s)
+}
+
 const DISCRETE_UNDOABLE: Record<string, string> = {
   'ADD_MONITOR': 'Add monitor',
   'REMOVE_MONITOR': 'Remove monitor',
@@ -706,14 +790,17 @@ const DISCRETE_UNDOABLE: Record<string, string> = {
   'CLEAR_ALL_IMAGES': 'Remove all images',
   'REORDER_IMAGE': 'Reorder image',
   'SET_MONITOR_DISPLAY_NAME': 'Rename monitor',
-  'LOAD_LAYOUT': 'Load layout',
+  'LOAD_LAYOUT': LOAD_LAYOUT_LABEL,
   'SET_IMAGE_TRANSFORM': 'Resize image',
   'ROTATE_IMAGE': 'Rotate image',
+  'SET_USE_WINDOWS_ARRANGEMENT': 'Change auto-arrange',
+  'SYNC_WINDOWS_ARRANGEMENT': 'Reset virtual layout',
 }
 
 const CONTINUOUS_UNDOABLE: Record<string, string> = {
   'MOVE_MONITOR': 'Move monitor',
   'MOVE_IMAGE': 'Move image',
+  'MOVE_WINDOWS_MONITOR': 'Move monitor in virtual layout',
   // Bezel popover dispatches on every live-preview change; coalesce into one undo step
   'SET_MONITOR_BEZELS': 'Set bezels',
 }
@@ -722,6 +809,7 @@ function getContinuousKey(action: Action): string {
   if (action.type === 'MOVE_MONITOR') return `MOVE_MONITOR:${action.id}`
   if (action.type === 'SET_MONITOR_BEZELS') return `SET_MONITOR_BEZELS:${action.id}`
   if (action.type === 'MOVE_IMAGE') return `MOVE_IMAGE:${action.id}`
+  if (action.type === 'MOVE_WINDOWS_MONITOR') return `MOVE_WINDOWS_MONITOR:${action.monitorId}`
   return action.type
 }
 
@@ -733,6 +821,9 @@ function takeSnapshot(state: State, label: string): UndoableSnapshot {
     windowsArrangement: state.windowsArrangement,
     useWindowsArrangement: state.useWindowsArrangement,
     selectedMonitorId: state.selectedMonitorId,
+    activeLayoutId: state.activeLayoutId,
+    activeLayoutName: state.activeLayoutName,
+    loadedLayoutImagePosition: state.loadedLayoutImagePosition,
     label,
   }
 }
@@ -748,10 +839,15 @@ function restoreSnapshot(state: State, snapshot: UndoableSnapshot): State {
     windowsArrangement: snapshot.windowsArrangement,
     useWindowsArrangement: snapshot.useWindowsArrangement,
     selectedMonitorId: snapshot.selectedMonitorId,
+    activeLayoutId: snapshot.activeLayoutId,
+    activeLayoutName: snapshot.activeLayoutName,
+    loadedLayoutImagePosition: snapshot.loadedLayoutImagePosition,
+    // Going back or forward across a layout load can land on monitors in a different place
+    pendingFit: snapshot.monitors.length > 0 && (state.pendingFit || snapshot.label === LOAD_LAYOUT_LABEL),
   }
 }
 
-function undoableReducer(state: State, action: Action): State {
+export function undoableReducer(state: State, action: Action): State {
   if (action.type === 'UNDO') {
     if (state._undoStack.length === 0) return state
     const snapshot = state._undoStack[state._undoStack.length - 1]
@@ -801,6 +897,7 @@ function undoableReducer(state: State, action: Action): State {
   }
 
   const newState = reducer(state, action)
+  if (action.type === 'LAYOUT_SAVED') return { ...newState, _continuousKey: null }
 
   return {
     ...newState,
