@@ -48,28 +48,29 @@ Spanright operates in **physical space** (inches/cm), so you arrange monitors as
 ## Features
 
 - **Physical-space monitor layout** — Arrange monitors on a canvas using real-world dimensions (calculated from diagonal size + resolution). A 27" monitor appears physically larger than a 15.6" laptop, exactly as on your desk.
-- **Drag-and-drop presets** — Choose from 18+ built-in monitor presets (laptops, standard monitors, ultrawides, super ultrawides) grouped into collapsible sections, and drag them directly onto the canvas.
+- **Drag-and-drop presets** — Choose from 25+ built-in monitor presets (laptops including MacBooks, standard monitors up to 6K, 42"/48" screens, ultrawides, super ultrawides) grouped into collapsible sections, and drag them directly onto the canvas.
 - **Custom monitors** — Define any monitor by diagonal size, aspect ratio, and resolution. Supports preset resolutions filtered by aspect ratio, or fully custom width/height with an optional **Maintain aspect ratio** toggle that keeps custom resolutions aligned to the selected ratio. The last several custom monitors you add are kept in a collapsible **Custom** preset category (stored in your browser only, up to 24 entries, removable from the list). Diagonal is limited to 5"–120"; aspect ratio is limited to 10:1 or less (no ultra-thin "line" monitors). Validation warnings appear when limits are exceeded; Add is disabled until fixed.
 - **Monitor rotation** — Rotate any monitor 90° (portrait/landscape) via the ↻ button or **right-click** context menu. Resolution is swapped (e.g. 1080×1920 when rotated); rotation is saved in saved layouts and reflected in output and the Virtual Layout view.
 - **Right-click or kebab menu** — Right-click any monitor, or when a monitor is selected click the **⋮** (kebab) button next to the **✕** delete button, for **Set Bezels**, **Rename**, **Rotate 90°**, **Duplicate**, and **Delete**. Bezels are optional per-edge borders (in mm) that extend outward from the display area; they help with alignment and matching real bezels, and Align Assist snaps to outer bezel edges when set. **Duplicate** copies the monitor (preset/size, bezels, rotation, name with " - Copy 1" appended) and places the copy offset so you can drag it easily.
-- **Image placement** — Upload a source image and drag/scale it behind the monitor layout. Semi-transparent monitor overlays let you see exactly what portion of the image each screen will display. Vertical images (height > width) default to 6 ft tall; horizontal ones default to 6 ft wide.
+- **Image placement** — Upload a source image and drag/scale it behind the monitor layout. Semi-transparent monitor overlays let you see exactly what portion of the image each screen will display. The first image you add is sized to cover all your monitors (unless the layout or a bookmark already has a position for it).
 - **Multiple images (layers)** — Add more than one image, e.g. one image spanning two monitors and a separate image on each of the others. Images stack as layers: higher layers cover lower ones where they overlap, and each monitor shows whatever is on top. Reorder with **Bring to front / forward / Send backward / to back** (image ⋮ menu, right-click, the toolbar **Layers** list, or Ctrl+] / Ctrl+[). Use **Fill one monitor** in the image menu to cover a single screen, or drop an additional image directly onto a monitor to fill it.
 - **Smart image recommendations** — Calculates the minimum source image resolution needed based on your layout's physical size and the highest-PPI monitor.
 - **Accurate output generation** — Crops and scales the source image per-monitor at each screen's native PPI, then stitches at each monitor's virtual layout position (side-by-side, stacked, or mixed). Gaps in the layout use a configurable fill: solid color (default black), blurred edge extension, or transparent (PNG only).
-- **Preview & download** — Live preview of the final stitched wallpaper with one-click PNG/JPEG export.
+- **Preview & download** — Live preview of the final stitched wallpaper with PNG/JPEG export, as one image across all monitors or as a zip with **one image per monitor** (for macOS and other setups without a span mode). A warning appears when part of a monitor isn't covered by your image.
+- **Picks up where you left off** — Your monitors and images are kept in your browser (IndexedDB) and restored on your next visit. Nothing is uploaded. This is a single slot, so use **Saved Layouts** for setups you want to keep.
 - **Canvas controls** — Scroll to pan, Ctrl+Scroll to zoom (up to 400%), right-click drag to pan. Custom scrollbars, Align Assist guides/snapping, and fit-to-view. Optional **inches/cm** display for grid, rulers, and dimension labels (toggle **in | cm** next to zoom, bottom-right). Diagonal sizes remain in inches.
-- **Saved Layouts** — Save and load monitor layouts (names, positions, rotation, bezels). When the virtual layout has been customized (i.e. is not the default top-aligned arrangement), it is also saved with the layout and restored on load. Saving a layout also stores the current image position when an image is loaded; loading a layout and then uploading an image applies that saved position (with aspect-ratio adaptation). Layouts are stored in your browser (localStorage); you can keep several setups (e.g. desk vs laptop-only) and switch between them. **Export** downloads all saved layouts as a JSON file; **Import** uploads a JSON file (same format), validates it (monitor rules: diagonal 5"–120", aspect ratio ≤10:1, etc.), and adds layouts to your list (up to the 24-layout limit). Optional **Quick layouts** (preloaded in code) appear at the bottom of the Saved Layouts dropdown when configured. The Saved Layouts control sits on the right side of the toolbar, to the left of Share Layout.
+- **Saved Layouts** — Save and load monitor layouts (names, positions, rotation, bezels). When the virtual layout has been customized (i.e. is not the default top-aligned arrangement), it is also saved with the layout and restored on load. Saving a layout also stores the current image position when an image is loaded; loading a layout and then uploading an image applies that saved position (with aspect-ratio adaptation). After changing a saved layout, **Update** overwrites it in place, or save it as a new one. Layouts are stored in your browser (localStorage); you can keep several setups (e.g. desk vs laptop-only) and switch between them. **Export** downloads all saved layouts as a JSON file; **Import** uploads a JSON file (same format), validates it (monitor rules: diagonal 5"–120", aspect ratio ≤10:1, etc.), and adds layouts to your list (up to the 24-layout limit). Optional **Quick layouts** (preloaded in code) appear at the bottom of the Saved Layouts dropdown when configured. The Saved Layouts control sits on the right side of the toolbar, to the left of Share Layout.
 - **Image position bookmark** — Right-click the source image for **Bookmark image position**, **Apply bookmarked position**, and **Clear bookmarked position**. The bookmark is stored per layout name (or "_default" when no layout is active) so you can pin a preferred image position independently of saving the full layout.
 - **Share Layout link** — Share encodes the monitor arrangement, optional image position, and when customized, the virtual layout (Windows arrangement pixel positions). Opening a shared link restores the full layout — including any custom virtual arrangement — and image position so the next image you upload is placed where the shared layout had it (with aspect-ratio adaptation). This means a link from **[Spanright Calibrate](https://github.com/andresjmorales/spanright-calibrate)** with "Include virtual layout" checked will preserve the exact Windows pixel coordinates.
-- **Cross-platform** — Works in any modern browser. Output can be applied as a spanned wallpaper on Windows (Span/Tile mode), macOS (per-monitor crop), and Linux (varies by DE — GNOME, KDE, feh, swaybg, etc.).
+- **Cross-platform** — Works in any modern browser. Output can be applied as a spanned wallpaper on Windows (Span/Tile mode), macOS (one image per monitor), and Linux (varies by DE — GNOME, KDE, feh, swaybg, etc.).
 - **Video demo** — A “Watch a video demo” link appears in the **How It Works** dialog and at the end of the **Quick Start** guide.
 - **Responsive layout** — On tablet (768px–1024px) the preset sidebar becomes a slide-out drawer (default collapsed) and the header/toolbar wrap or shorten. On phone (&lt;768px) an informational view explains the app and shows a read-only summary of shared layout URLs, with an option to open the full editor.
 
 ## Companion Tool: Spanright Calibrate
 
-**[Spanright Calibrate](https://github.com/andresjmorales/spanright-calibrate)** is a Windows desktop app that visually calibrates the physical arrangement of your multi-monitor setup and exports an accurate layout directly into Spanright. Instead of manually measuring gaps and offsets between your monitors, Calibrate:
+**[Spanright Calibrate](https://github.com/andresjmorales/spanright-calibrate)** is a desktop app for Windows and Linux that visually calibrates the physical arrangement of your multi-monitor setup and exports an accurate layout directly into Spanright. Instead of manually measuring gaps and offsets between your monitors, Calibrate:
 
-1. **Discovers monitors** — enumerates all connected displays via Win32 and reads resolutions, pixel positions, and physical panel dimensions from EDID data.
+1. **Discovers monitors** — enumerates all connected displays and reads resolutions, pixel positions, and physical panel dimensions from EDID data.
 2. **Calibrates physical layout** — guides you through an interactive on-screen alignment using colored overlay lines drawn directly on your monitors (scale step + gap step).
 3. **Exports to Spanright** — generates a configuration matching Spanright's format and can open your calibrated layout directly in the Spanright editor via a compressed URL. With **Include virtual layout** checked, the exact Windows pixel coordinates are embedded so Spanright reproduces any imprecise offsets (e.g. one monitor at Y=85 instead of Y=0) without manual adjustment.
 
@@ -159,11 +160,13 @@ Display arrangement depends on your desktop environment:
 - **KDE Plasma:** System Settings > Display and Monitor > Display Configuration
 - **Command line:** `xrandr --query` (X11) or `wlr-randr` (Wayland/wlroots)
 
+You can drag monitors into place, or select one and type its exact **X** and **Y** as your OS reports them. Arrow keys nudge the selected monitor by 1 px (**Shift** for 10 px), and undo/redo work here too.
+
 ### 5. Preview & Export
 
 - The bottom panel shows a live preview of the final stitched wallpaper
 - When the output has empty area (e.g. vertical offsets or different strip heights), use **Empty area options** to choose how to fill it: **Solid color** (with color picker and eyedropper to sample from the source image), **Blurred edge extension**, or **Transparent** (PNG only)
-- Click **Download** to save as PNG or JPEG (transparent fill forces PNG)
+- Click **Download** to save as PNG or JPEG (transparent fill forces PNG), either as one image across all monitors or as one image per monitor (a zip, numbered left to right)
 - The output dimensions are displayed (e.g., "7280 x 1440")
 
 ### 6. Set Your Wallpaper
@@ -178,10 +181,9 @@ Display arrangement depends on your desktop environment:
 
 #### macOS
 macOS has no native "Span" wallpaper mode. To use the Spanright output:
-1. Download the generated image
-2. Open it in **Preview** or an image editor and crop each monitor's region individually
-3. Open **System Settings > Wallpaper** (or right-click desktop > **Change Wallpaper**)
-4. Set each monitor's wallpaper individually using its cropped portion
+1. Click **Download**, choose **One image per monitor**, and unzip the file
+2. Open **System Settings > Wallpaper** (or right-click desktop > **Change Wallpaper**)
+3. Set each monitor's wallpaper to its own image
 
 > **Tip:** Third-party tools like **Multi Monitor Wallpaper** can automate spanning a single image across all displays.
 
@@ -194,15 +196,15 @@ Linux wallpaper handling varies by desktop environment:
 - **swaybg (Wayland/Sway):** `swaybg -i /path/to/wallpaper.png -m fill`
 - **Hyprpaper (Hyprland):** Configure in `~/.config/hypr/hyprpaper.conf`
 
-> **Note:** Exact steps vary by distribution and desktop environment. If your tool doesn't support spanning, crop per-monitor regions from the output (like macOS) and set each individually.
+> **Note:** Exact steps vary by distribution and desktop environment. If your tool doesn't support spanning, download **One image per monitor** (like macOS) and set each individually.
 
 ## Platform Support
 
 | Platform | Span Mode | Display Settings | Notes |
 |----------|-----------|------------------|-------|
 | **Windows** | Built-in (**Span** or **Tile** fit mode) | Settings > System > Display | Best native support — Span mode applies one image across all monitors automatically |
-| **macOS** | No native span mode | System Settings > Displays > Arrange | Crop per-monitor from the Spanright output and set each individually. Retina displays report logical pixels — use actual hardware resolution in Spanright |
-| **Linux** | Varies by DE | GNOME Settings, KDE System Settings, `xrandr`, etc. | GNOME supports `spanned` picture option. Other DEs/WMs may require per-monitor cropping or tools like `feh`, `nitrogen`, or `swaybg` |
+| **macOS** | No native span mode | System Settings > Displays > Arrange | Download one image per monitor and set each individually. Retina displays report logical pixels — use actual hardware resolution in Spanright |
+| **Linux** | Varies by DE | GNOME Settings, KDE System Settings, `xrandr`, etc. | GNOME supports `spanned` picture option. Other DEs/WMs may require one image per monitor or tools like `feh`, `nitrogen`, or `swaybg` |
 
 ## Canvas Controls
 
@@ -272,12 +274,19 @@ src/
 ├── utils.ts                   # PPI calculations, coordinate math
 ├── presets.ts                 # Monitor preset definitions
 ├── canvasConstants.ts         # Canvas bounds (inches) and center for preloaded layouts
+├── canvasView.ts              # Fit-to-view and pan limits
+├── virtualLayout.ts           # Virtual layout geometry (snapping, overlap)
+├── layoutSnapshot.ts          # What a saved layout captures; unsaved-change detection
+├── sessionStorage.ts          # Last session in IndexedDB
+├── useSession.ts              # Startup: session restore, share links, autosave, unload warning
 ├── urlLayout.ts               # Encode/decode layout for share URL (LZ-compressed for shorter links)
 ├── viewportConstants.ts       # Breakpoints for responsive (phone/tablet/desktop)
 ├── useViewport.ts             # Hook for viewport size and isPhone/isTablet/isDesktop
 ├── preloadedLayouts.ts       # Optional quick-layout presets (centered at canvas center)
 ├── icons.tsx                  # Shared SVG icon components
 ├── generateOutput.ts          # Wallpaper stitching logic
+├── exportImages.ts            # Encoding, per-monitor zip, download
+├── *.test.ts                  # Unit tests (vitest)
 ├── index.css                  # Tailwind imports
 └── components/
     ├── EditorCanvas.tsx           # Physical layout canvas
@@ -300,13 +309,13 @@ scripts/
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) 18+ (LTS recommended)
+- [Node.js](https://nodejs.org/) 22+ (what CI uses)
 - npm, yarn, or pnpm
 
 ### Installation
 
 ```bash
-git clone https://github.com/your-username/spanright.git
+git clone https://github.com/andresjmorales/spanright.git
 cd spanright
 npm install
 ```
@@ -318,6 +327,14 @@ npm run dev
 ```
 
 Opens at [http://localhost:5173](http://localhost:5173) by default.
+
+### Tests
+
+```bash
+npm test
+```
+
+Pull requests run the tests and a production build.
 
 ### Build for Production
 
