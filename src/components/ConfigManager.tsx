@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
-import { useStore, getPrimaryImage } from '../store'
+import { useStore } from '../store'
 import { useToast } from './Toast'
 import type { SavedConfig, SavedImagePosition, SavedWindowsPosition } from '../types'
 import { PRELOADED_LAYOUTS, decodePreloadedLayout } from '../preloadedLayouts'
 import { deleteImagePositionBookmark } from '../imagePositionStorage'
-import { IconBookmark, IconPlus, IconTrash } from '../icons'
-import { getSourceImageAspect } from '../utils'
+import { IconBookmark, IconCheckSimple, IconPlus, IconTrash } from '../icons'
+import { currentImagePosition, hasUnsavedLayoutChanges, serializeArrangement, serializeMonitors } from '../layoutSnapshot'
 import { validateLayoutMonitor } from '../layoutValidation'
 
 const STORAGE_KEY = 'spanright-saved-configs'
@@ -126,10 +126,10 @@ export default function ConfigManager() {
     setDropdownAlignRight(wouldOverflowRight)
   }, [open])
 
-  // Load on mount
+  // Load on mount, and again on opening in case another tab changed them
   useEffect(() => {
     setConfigs(loadConfigs())
-  }, [])
+  }, [open])
 
   // Close on outside click
   useEffect(() => {
@@ -152,58 +152,58 @@ export default function ConfigManager() {
     }
   }, [showSaveInput])
 
+  const snapshotLayout = (id: string, name: string): SavedConfig => ({
+    id,
+    name,
+    savedAt: Date.now(),
+    monitors: serializeMonitors(state.monitors),
+    imagePosition: currentImagePosition(state),
+    windowsArrangement: serializeArrangement(state) ?? undefined,
+  })
+
   const handleSave = () => {
     if (!saveName.trim() || state.monitors.length === 0) return
-    // Use the primary (bottom) image position when present; otherwise keep layout image position (e.g. from shared link)
-    const img = getPrimaryImage(state)
-    const imagePosition: SavedImagePosition | null = img
-      ? {
-          x: img.physicalX,
-          y: img.physicalY,
-          width: img.physicalWidth,
-          height: img.physicalHeight,
-          aspectRatio: getSourceImageAspect(img),
-        }
-      : state.loadedLayoutImagePosition ?? null
-    const windowsArrangement: SavedWindowsPosition[] | undefined =
-      state.useWindowsArrangement
-        ? state.monitors.map(m => {
-            const wp = state.windowsArrangement.find(w => w.monitorId === m.id)
-            return { pixelX: wp?.pixelX ?? 0, pixelY: wp?.pixelY ?? 0 }
-          })
-        : undefined
-    const newConfig: SavedConfig = {
-      id: crypto.randomUUID(),
-      name: saveName.trim(),
-      savedAt: Date.now(),
-      monitors: state.monitors.map(m => ({
-        preset: m.preset,
-        physicalX: m.physicalX,
-        physicalY: m.physicalY,
-        rotation: m.rotation,
-        displayName: m.displayName,
-        bezels: m.bezels,
-      })),
-      imagePosition,
-      windowsArrangement,
-    }
-    const updated = [newConfig, ...configs].slice(0, MAX_CONFIGS)
+    const newConfig = snapshotLayout(crypto.randomUUID(), saveName.trim())
+    const updated = [newConfig, ...loadConfigs()].slice(0, MAX_CONFIGS)
     if (!saveConfigs(updated)) {
       toast.warning(STORAGE_FAILED_MESSAGE)
       return
     }
     setConfigs(updated)
-    dispatch({ type: 'SET_ACTIVE_LAYOUT_NAME', name: newConfig.name })
-    dispatch({ type: 'SET_LOADED_LAYOUT_IMAGE_POSITION', position: imagePosition })
+    dispatch({ type: 'LAYOUT_SAVED', id: newConfig.id, name: newConfig.name })
     toast.success(`Layout saved: ${newConfig.name}`)
     setSaveName('')
     setShowSaveInput(false)
+  }
+
+  /** The saved layout currently on the canvas, if it still exists. */
+  const activeConfig = configs.find(c => c.id === state.activeLayoutId) ?? null
+  const hasChanges = hasUnsavedLayoutChanges(state)
+
+  const handleUpdate = () => {
+    if (!activeConfig || state.monitors.length === 0) return
+    const next = snapshotLayout(activeConfig.id, activeConfig.name)
+    const updated = loadConfigs().map(c => c.id === next.id ? next : c)
+    if (!updated.includes(next)) {
+      // Deleted in another tab since this list was read
+      toast.warning(`"${activeConfig.name}" no longer exists. Save it as a new layout instead.`)
+      setConfigs(updated)
+      return
+    }
+    if (!saveConfigs(updated)) {
+      toast.warning(STORAGE_FAILED_MESSAGE)
+      return
+    }
+    setConfigs(updated)
+    dispatch({ type: 'LAYOUT_SAVED', id: next.id, name: next.name })
+    toast.success(`Layout updated: ${next.name}`)
   }
 
   const handleLoad = (config: SavedConfig) => {
     dispatch({
       type: 'LOAD_LAYOUT',
       monitors: config.monitors,
+      layoutId: config.id,
       layoutName: config.name,
       imagePosition: config.imagePosition ?? null,
       windowsArrangement: config.windowsArrangement ?? null,
@@ -227,7 +227,7 @@ export default function ConfigManager() {
 
   const handleDelete = (id: string) => {
     const config = configs.find(c => c.id === id)
-    const updated = configs.filter(c => c.id !== id)
+    const updated = loadConfigs().filter(c => c.id !== id)
     if (!saveConfigs(updated)) {
       toast.warning(STORAGE_FAILED_MESSAGE)
       return
@@ -235,6 +235,7 @@ export default function ConfigManager() {
     // Bookmarks are keyed by layout name; keep it if another layout still uses that name.
     if (config && !updated.some(c => c.name === config.name)) deleteImagePositionBookmark(config.name)
     setConfigs(updated)
+    dispatch({ type: 'LAYOUT_DELETED', id })
     toast('Layout deleted')
     setConfirmDeleteId(null)
   }
@@ -274,7 +275,8 @@ export default function ConfigManager() {
           toast(result.error)
           return
         }
-        const slotLeft = Math.max(0, MAX_CONFIGS - configs.length)
+        const current = loadConfigs()
+        const slotLeft = Math.max(0, MAX_CONFIGS - current.length)
         if (slotLeft === 0) {
           toast(`Already at maximum of ${MAX_CONFIGS} layouts. Remove some to import.`)
           return
@@ -283,7 +285,7 @@ export default function ConfigManager() {
           ...c,
           id: crypto.randomUUID(),
         }))
-        const updated = [...configs, ...toAdd]
+        const updated = [...current, ...toAdd]
         if (!saveConfigs(updated)) {
           toast.warning(STORAGE_FAILED_MESSAGE)
           return
@@ -309,7 +311,7 @@ export default function ConfigManager() {
         className={`text-xs px-2.5 py-1 rounded border transition-colors ${
           open
             ? 'bg-blue-600/20 text-blue-400 border-blue-500/50'
-            : 'bg-gray-800 text-gray-500 border-gray-700 hover:text-gray-300'
+            : 'bg-gray-800 text-gray-300 border-gray-700 hover:text-white hover:bg-gray-700'
         }`}
         title="Saved Layouts"
       >
@@ -317,7 +319,7 @@ export default function ConfigManager() {
           <IconBookmark className="w-3.5 h-3.5" />
           Saved Layouts
           {configs.length > 0 && (
-            <span className="text-[10px] text-gray-500">({configs.length})</span>
+            <span className="text-[10px] text-gray-400">({configs.length})</span>
           )}
         </span>
       </button>
@@ -328,6 +330,17 @@ export default function ConfigManager() {
         >
           {/* Save current */}
           <div className="p-2 border-b border-gray-800">
+            {activeConfig && !showSaveInput && state.monitors.length > 0 && (
+              <button
+                onClick={handleUpdate}
+                disabled={!hasChanges}
+                className="w-full text-left px-2.5 py-1.5 text-xs text-blue-400 hover:bg-gray-800 rounded transition-colors disabled:opacity-40 disabled:cursor-default flex items-center gap-1.5"
+              >
+                <IconCheckSimple className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Update &ldquo;{activeConfig.name}&rdquo;</span>
+                {!hasChanges && <span className="text-gray-500 ml-auto shrink-0">No changes</span>}
+              </button>
+            )}
             {!showSaveInput ? (
               <button
                 onClick={() => {
@@ -338,7 +351,7 @@ export default function ConfigManager() {
                 className="w-full text-left px-2.5 py-1.5 text-xs text-blue-400 hover:bg-gray-800 rounded transition-colors disabled:opacity-40 disabled:cursor-default flex items-center gap-1.5"
               >
                 <IconPlus className="w-3.5 h-3.5" />
-                Save current layout
+                {activeConfig ? 'Save as new layout' : 'Save current layout'}
                 {state.monitors.length === 0 && (
                   <span className="text-gray-600 ml-auto">No monitors</span>
                 )}
@@ -424,7 +437,7 @@ export default function ConfigManager() {
                       </button>
                       <button
                         onClick={() => setConfirmDeleteId(config.id)}
-                        className="opacity-0 group-hover:opacity-100 text-gray-600 hover:text-red-400 transition-all p-0.5"
+                        className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-gray-600 hover:text-red-400 transition-all p-0.5"
                         title="Delete"
                       >
                         <IconTrash className="w-3.5 h-3.5" />

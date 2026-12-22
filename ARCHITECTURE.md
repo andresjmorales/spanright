@@ -1,6 +1,6 @@
 # Spanright — Architecture & Design
 
-**Last updated:** 2026-11-15 (multiple image layers)
+**Last updated:** 2026-12-22 (session restore, per-monitor export, virtual layout undo, tests)
 
 This document describes the structure and design of Spanright so that maintainers, collaborators, and tooling (including AI) can reason about the codebase. If the app has changed since the date above, this file may be outdated and should be refreshed.
 
@@ -23,11 +23,12 @@ See [README.md](./README.md) for user-facing features, directions, and platform 
 | Layer        | Choice |
 |-------------|--------|
 | UI          | React 19 + TypeScript |
-| Canvas      | Konva + react-konva (physical and virtual layout canvases) |
+| Canvas      | Konva + react-konva (physical layout); plain 2D canvas (virtual layout, preview, export) |
 | Styling     | Tailwind CSS 4 |
-| Build       | Vite 7 |
+| Build       | Vite 8 |
+| Tests       | vitest (`src/*.test.ts`), run with the build in `.github/workflows/ci.yml` |
 | State       | Single React Context + `useReducer` (no Redux/Zustand) |
-| Persistence | `localStorage` (saved layouts, image position bookmarks); URL hash for share links |
+| Persistence | `localStorage` (saved layouts, image position bookmarks); IndexedDB (last session, including images); URL hash for share links |
 
 ---
 
@@ -42,7 +43,8 @@ index.html
 
 - **main.tsx** — Mounts `App` into `#root`; imports `index.css` (Tailwind).
 - **App.tsx** — Wraps the app in `StoreProvider` and `ToastProvider`; renders header, tabs (Physical Layout | Virtual Layout | Preview & Export), and tab content. Also handles:
-  - **URL hash on load:** `getLayoutFromHash()` → if present, `LOAD_LAYOUT` and `clearLayoutHash()`.
+  - **`useSession`:** restores the last session, then opens a share link if the URL has one (also on `hashchange`, i.e. a link opened in an open tab), autosaves, and sets the `beforeunload` warning.
+  - **`useUndoRedoShortcuts`:** Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y on every tab.
   - **First visit:** Welcome dialog (key `spanright-welcome-seen` in localStorage).
   - Modals: About, Welcome/Quick Start, How It Works (InfoDialog), Troubleshooting Guide.
 
@@ -64,15 +66,18 @@ Single source of truth: one `useReducer` (with undo/redo wrapper) exposed via `S
 | `windowsArrangement` | Virtual layout: `{ monitorId, pixelX, pixelY }[]`. When `useWindowsArrangement` is false, this is regenerated from physical order (left-to-right, top-aligned). |
 | `activeTab` | `'physical' \| 'windows' \| 'preview'`. |
 | `fillMode`, `fillSolidColor` | How to fill empty output area (solid, blur, transparent). |
-| `activeLayoutName`, `loadedLayoutImagePosition` | Set when loading/saving a layout; used for image position restore and bookmark key. |
-| Undo/redo | `_undoStack`, `_redoStack`, `_continuousKey` (internal). Snapshots include monitors, images, selectedImageId, windowsArrangement, useWindowsArrangement, selectedMonitorId. |
+| `activeLayoutId`, `activeLayoutName`, `loadedLayoutImagePosition` | Set when loading/saving a layout; used for **Update**, image position restore and bookmark key. Part of undo snapshots, so undoing past a load returns to the previous layout's identity. |
+| `savedLayoutRef` | The layout as last saved/loaded, compared by reference in `hasUnsavedLayoutChanges`. |
+| `pendingFit` | Set by `LOAD_LAYOUT`; `EditorCanvas` fits the view once it is mounted (only it knows the canvas size) and clears it via `SET_VIEW`. |
+| Undo/redo | `_undoStack`, `_redoStack`, `_continuousKey` (internal). Snapshots include monitors, images, selectedImageId, windowsArrangement, useWindowsArrangement, selectedMonitorId and the active layout. `END_CONTINUOUS_EDIT` closes a run of coalesced moves (e.g. on drag end). |
 
 ### 4.2 Key actions (examples)
 
 - **Layout:** `ADD_MONITOR`, `REMOVE_MONITOR`, `MOVE_MONITOR`, `ROTATE_MONITOR`, `DUPLICATE_MONITOR`, `SET_MONITOR_BEZELS`, `SET_MONITOR_DISPLAY_NAME`, `LOAD_LAYOUT`, `CLEAR_ALL_MONITORS`.
 - **Image:** `ADD_IMAGE`, `REPLACE_IMAGE`, `REMOVE_IMAGE`, `CLEAR_ALL_IMAGES`, `SELECT_IMAGE`, `REORDER_IMAGE` (front/back/forward/backward), `MOVE_IMAGE`, `SET_IMAGE_TRANSFORM`, `ROTATE_IMAGE` (all keyed by image `id`).
-- **Canvas:** `SET_CANVAS_SCALE`, `PAN_CANVAS`, `SET_CANVAS_OFFSET`; `TOGGLE_SNAP`, `TOGGLE_SMART_ALIGN`, `SET_GRID_SIZE`.
-- **Virtual:** `SET_USE_WINDOWS_ARRANGEMENT`, `MOVE_WINDOWS_MONITOR`, `SYNC_WINDOWS_ARRANGEMENT`.
+- **Canvas:** `SET_CANVAS_SCALE`, `PAN_CANVAS`, `SET_CANVAS_OFFSET`, `SET_VIEW`; `TOGGLE_SNAP`, `TOGGLE_SMART_ALIGN`, `SET_GRID_SIZE`.
+- **Virtual:** `SET_USE_WINDOWS_ARRANGEMENT`, `MOVE_WINDOWS_MONITOR`, `SYNC_WINDOWS_ARRANGEMENT`, `END_CONTINUOUS_EDIT`.
+- **Persistence:** `LAYOUT_SAVED`, `LAYOUT_DELETED`, `RESTORE_SESSION`.
 - **UI/Modals:** `SET_ACTIVE_TAB`, `SET_SHOW_HOW_IT_WORKS`, `SET_SHOW_TROUBLESHOOTING_GUIDE`, `SET_EYEDROPPER_ACTIVE`, `SET_PRESETS_SIDEBAR_COLLAPSED`.
 - **Undo/redo:** `UNDO`, `REDO`.
 
@@ -89,7 +94,7 @@ flowchart LR
   end
 
   subgraph app
-    Store["Store\n(monitors, sourceImage,\nwindowsArrangement, ...)"]
+    Store["Store\n(monitors, images,\nwindowsArrangement, ...)"]
     Store --> Editor["EditorCanvas"]
     Store --> Win["WindowsArrangementCanvas"]
     Store --> Preview["PreviewPanel"]
@@ -102,18 +107,20 @@ flowchart LR
   Config -->|load/save/export/import| LS
   Config -->|LOAD_LAYOUT| Store
   imagePositionStorage -->|bookmark apply/clear| Store
-  File -->|SET_SOURCE_IMAGE| Store
+  File -->|ADD_IMAGE| Store
+  Store <-->|autosave /\nRESTORE_SESSION| IDB["IndexedDB\n(last session)"]
   Store -->|generateOutput| Output["Output image\n(PNG/JPEG)"]
 ```
 
-- **URL → app:** On load, `App` reads `#layout=ENCODED`. `urlLayout.getLayoutFromHash()` → `decodeLayout(encoded)` returns `{ monitors, imagePosition }` (LZ or base64url); `LOAD_LAYOUT` is dispatched with both, then hash is cleared.
+- **URL → app:** On load and on `hashchange`, `useSession` reads `#layout=ENCODED`. `urlLayout.getLayoutFromHash()` → `decodeLayout(encoded)` returns `{ monitors, imagePosition }` (LZ or base64url); `LOAD_LAYOUT` is dispatched with both, then hash is cleared.
 - **Share:** `ShareButton` uses `buildShareUrl(monitors, imagePosition?)`. Image position in the URL = current canvas image if present, else `loadedLayoutImagePosition` (so sharing right after loading a layout with no image still includes the layout’s position).
 - **Saved layouts:** `ConfigManager` reads/writes a list of `SavedConfig` to localStorage; loading dispatches `LOAD_LAYOUT` with optional `imagePosition`. Preloaded (quick) layouts pass `imagePosition: null`.
+- **Session:** `sessionStorage.ts` keeps one session in IndexedDB. Image blobs are stored once per layer id; the session record (layout, transforms, view, fill) is rewritten about 0.3 s after a change. A share link opens on top of the restored session, so undo returns to it.
 - **Image position bookmarks:** `imagePositionStorage.ts` stores `SavedImagePosition` by layout key (`activeLayoutName` or `_default`). Used when applying a bookmark or when loading a layout that had an image (restore position on next upload).
 
 ### 5.1 Image position: full behavior
 
-Single source of truth for “where the layout wants the image” is **`loadedLayoutImagePosition`** in the store. It is used when: (1) **uploading** an image (if set, place image there; else bookmark or center), (2) **saving** a layout with no image on canvas, (3) **sharing** when there is no image on canvas.
+Single source of truth for “where the layout wants the image” is **`loadedLayoutImagePosition`** in the store. It is used when: (1) **uploading** an image (if set, place image there; else bookmark, else cover all monitors), (2) **saving** a layout with no image on canvas, (3) **sharing** when there is no image on canvas.
 
 **When `loadedLayoutImagePosition` is set**
 
@@ -131,7 +138,7 @@ Single source of truth for “where the layout wants the image” is **`loadedLa
 
 1. **Share URL:** `imagePosition` = primary image (`images[0]`) position if present, else `state.loadedLayoutImagePosition`. (So “load layout → share with no image” still puts position in the link.)
 2. **Save layout:** `imagePosition` = current image position if there is an image, else `loadedLayoutImagePosition`. (So “load link → save with no image” or “move → remove → save” both retain the right position.)
-3. **Upload image:** For the first image, prefer `loadedLayoutImagePosition`, then bookmark for `activeLayoutName`, then center. Additional images fill the monitor they were dropped on (or the selected monitor), else center. Only the primary image position is persisted.
+3. **Upload image:** For the first image, prefer `loadedLayoutImagePosition`, then bookmark for `activeLayoutName`, then cover all monitors (center when there are none). Additional images fill the monitor they were dropped on (or the selected monitor), else center. Only the primary image position is persisted.
 
 ---
 
@@ -160,22 +167,28 @@ PPI and physical size: `utils.ts` (and store when creating monitors) use `ppi = 
 | `src/presets.ts` | Built-in monitor presets (laptops, standard, ultrawide, etc.). |
 | `src/canvasConstants.ts` | Physical canvas bounds (inches) and center (for preloaded layout centering). |
 | `src/generateOutput.ts` | Stitching: for each monitor strip, draws every image layer bottom→top (clipped to the strip) at native PPI, placement by `windowsArrangement`, fill for empty area. |
-| `src/imageLoading.ts` | Decode image files; `computeImagePlacement` (replace keeps footprint; first image uses layout position → bookmark → view center; extra images fill a target monitor or center on a point). |
+| `src/imageLoading.ts` | Decode image files; `computeImagePlacement` (replace keeps footprint; first image uses layout position → bookmark → cover all monitors; extra images fill a target monitor or center on a point). |
 | `src/useAddImageFiles.ts` | Hook used by toolbar upload and canvas drop: loads files and dispatches `ADD_IMAGE` / `REPLACE_IMAGE`. |
+| `src/exportImages.ts` | Encode canvases, build the one-image-per-monitor zip (fflate, loaded on demand), download. |
+| `src/canvasView.ts` | Fit-to-view and pan limits, both aware of the presets panel covering the canvas. |
+| `src/virtualLayout.ts` | Strip sizes, snapping and overlap resolution in the virtual layout. |
+| `src/useUndoRedo.ts`, `src/useEscapeKey.ts` | Undo/redo actions and shortcuts; Escape to close dialogs. |
 | **Layout encoding & persistence** | |
-| `src/urlLayout.ts` | Encode/decode layout and optional image position for share URL (compact JSON → LZ or base64url); `getLayoutFromHash` returns `{ monitors, imagePosition }`; `buildShareUrl`, `setLayoutHash`, `clearLayoutHash`. |
+| `src/layoutSnapshot.ts` | What a saved layout, share link or session captures; `hasUnsavedLayoutChanges`. |
+| `src/sessionStorage.ts`, `src/useSession.ts` | Last session in IndexedDB; startup, autosave and unload warning. |
+| `src/urlLayout.ts` | Encode/decode layout and optional image position for share URL (compact JSON → LZ or base64url); `getLayoutFromHash` returns `{ monitors, imagePosition }`; `buildShareUrl`, `hasLayoutHash`, `clearLayoutHash`. |
 | `src/viewportConstants.ts` | Breakpoints for responsive layout (phone &lt;768px, tablet 768–1024, desktop ≥1024). |
 | `src/useViewport.ts` | Hook returning `{ width, height, isPhone, isTablet, isDesktop }` with resize listener. |
 | `src/preloadedLayouts.ts` | Optional quick-layout list (name + encoded string); `decodePreloadedLayout`. |
 | `src/imagePositionStorage.ts` | localStorage get/set/delete for image position bookmarks by layout key; `formatAspectRatioLabel`. |
 | **Components** | |
 | `src/components/EditorCanvas.tsx` | Physical layout: Konva stage, monitors + image, pan/zoom, drag, selection, context menus, align assist, fit, eyedropper. |
-| `src/components/WindowsArrangementCanvas.tsx` | Virtual layout: arrange monitors in pixel space; toggle “Use custom arrangement” and “Sync from physical”. |
+| `src/components/WindowsArrangementCanvas.tsx` | Virtual layout: arrange monitors in pixel space by dragging, typing X/Y or arrow keys; toggle auto-arrange; reset to default. |
 | `src/components/MonitorPresetsSidebar.tsx` | Preset list + custom monitor form; add by click or drag onto canvas. |
 | `src/components/Toolbar.tsx` | Top bar: layout dimensions (in/cm when set), recommended image size, undersized status, saved layouts (ConfigManager), Share Layout, ImageUpload. |
-| `src/components/PreviewPanel.tsx` | Live preview canvas from `generateOutput`; fill mode/color; eyedropper; download PNG/JPEG; troubleshooting link. |
+| `src/components/PreviewPanel.tsx` | Live preview canvas from `generateOutput`; fill mode/color; eyedropper; download PNG/JPEG (whole or per monitor); uncovered-monitor and too-large warnings; troubleshooting link. |
 | `src/components/ImageUpload.tsx` | Toolbar image controls: upload / + Add Image (multi-file), focused image's Rotate / Replace / Remove, and the Layers dropdown (select, reorder, remove) when there are 2+ images. |
-| `src/components/ConfigManager.tsx` | Saved layouts: load, save, delete, export JSON, import JSON; quick layouts from preloaded; integrates with store and localStorage. |
+| `src/components/ConfigManager.tsx` | Saved layouts: load, save, update in place, delete, export JSON, import JSON; quick layouts from preloaded; integrates with store and localStorage. |
 | `src/components/ShareButton.tsx` | Builds share URL from current monitors and image position (when present) via `buildShareUrl`, copies to clipboard. |
 | `src/components/MobileShell.tsx` | Phone (&lt;768px) informational view: hero, read-only layout summary from URL hash, “open on desktop” message, “Open full editor” button. |
 | `src/components/Toast.tsx` | Toast provider and trigger (success/error). |
@@ -224,8 +237,8 @@ Modals (About, Welcome, InfoDialog, TroubleshootingGuide) are rendered in `App` 
 - **Single global store:** No Redux; one reducer + Context keeps data flow simple and undo/redo in one place.
 - **Physical-first, virtual optional:** Default virtual arrangement is derived from physical (left-to-right, top-aligned). User can override in Virtual Layout tab.
 - **Share via hash:** Layout encoded in `#layout=...` so links are self-contained; LZ compression keeps URLs shorter; legacy base64url still decoded.
-- **No backend:** All state and output generation in the browser; persistence is localStorage + URL.
-- **Konva for both canvases:** Same stack for physical and virtual layout for consistency and drag/zoom behavior.
+- **No backend:** All state and output generation in the browser; persistence is localStorage, IndexedDB and the URL.
+- **Session restore is a safety net:** one slot that a second tab can overwrite, so leaving with unsaved edits still warns.
 
 ---
 

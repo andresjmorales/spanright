@@ -2,128 +2,47 @@ import { useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import { useStore } from '../store'
 import type { Monitor } from '../types'
 import { getMonitorDisplayName } from '../utils'
+import { computeSnap, getStripHeight, getStripWidth, placeWithoutOverlap } from '../virtualLayout'
+import { useToast } from './Toast'
+import UndoRedoButtons from './UndoRedoButtons'
 
 const MONITOR_COLORS = [
   '#3b82f6', '#8b5cf6', '#06b6d4', '#10b981',
   '#f59e0b', '#ef4444', '#ec4899', '#6366f1',
 ]
 
-/** Snap threshold in screen pixels — how close an edge must be to "stick" */
-const SNAP_SCREEN_PX = 30
-
-/** Strip dimensions in pixels (depends on rotation) */
-function getStripWidth(mon: Monitor): number {
-  return (mon.rotation ?? 0) === 90 ? mon.preset.resolutionY : mon.preset.resolutionX
-}
-function getStripHeight(mon: Monitor): number {
-  return (mon.rotation ?? 0) === 90 ? mon.preset.resolutionX : mon.preset.resolutionY
-}
-
-/**
- * Compute a snapped position for a dragged monitor.
- * Checks all edge pairs (left/right/top/bottom) against all other monitors.
- */
-function computeSnap(
-  dragId: string,
-  rawX: number,
-  rawY: number,
-  arrangement: import('../types').WindowsMonitorPosition[],
-  monMap: Map<string, import('../types').Monitor>,
-  scale: number
-): { x: number; y: number } {
-  const dragMon = monMap.get(dragId)
-  if (!dragMon) return { x: rawX, y: rawY }
-
-  const dw = getStripWidth(dragMon)
-  const dh = getStripHeight(dragMon)
-  const threshold = SNAP_SCREEN_PX / scale
-
-  let bestDx = Infinity
-  let bestDy = Infinity
-  let snapX = rawX
-  let snapY = rawY
-
-  for (const wp of arrangement) {
-    if (wp.monitorId === dragId) continue
-    const mon = monMap.get(wp.monitorId)
-    if (!mon) continue
-
-    const ow = getStripWidth(mon)
-    const oh = getStripHeight(mon)
-
-    // Horizontal snapping — compare left/right edges
-    const hChecks = [
-      { dragEdge: rawX, otherEdge: wp.pixelX, offset: 0 },
-      { dragEdge: rawX, otherEdge: wp.pixelX + ow, offset: 0 },
-      { dragEdge: rawX + dw, otherEdge: wp.pixelX, offset: -dw },
-      { dragEdge: rawX + dw, otherEdge: wp.pixelX + ow, offset: -dw },
-    ]
-    for (const { dragEdge, otherEdge, offset } of hChecks) {
-      const dist = Math.abs(dragEdge - otherEdge)
-      if (dist < bestDx) {
-        bestDx = dist
-        snapX = otherEdge + offset
-      }
-    }
-
-    // Vertical snapping — compare top/bottom edges
-    const vChecks = [
-      { dragEdge: rawY, otherEdge: wp.pixelY, offset: 0 },
-      { dragEdge: rawY, otherEdge: wp.pixelY + oh, offset: 0 },
-      { dragEdge: rawY + dh, otherEdge: wp.pixelY, offset: -dh },
-      { dragEdge: rawY + dh, otherEdge: wp.pixelY + oh, offset: -dh },
-    ]
-    for (const { dragEdge, otherEdge, offset } of vChecks) {
-      const dist = Math.abs(dragEdge - otherEdge)
-      if (dist < bestDy) {
-        bestDy = dist
-        snapY = otherEdge + offset
-      }
-    }
+/** Whole-pixel coordinate field: commits on Enter or blur, and follows the value when it changes elsewhere. */
+function CoordinateInput({ label, value, onCommit }: { label: string; value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const commit = () => {
+    if (draft === null) return
+    const next = Number(draft)
+    if (draft.trim() !== '' && Number.isFinite(next) && Math.round(next) !== value) onCommit(Math.round(next))
+    setDraft(null)
   }
-
-  return {
-    x: bestDx <= threshold ? snapX : rawX,
-    y: bestDy <= threshold ? snapY : rawY,
-  }
-}
-
-/**
- * Resolve overlaps by pushing the dragged monitor to the nearest
- * non-overlapping position. Iterates to handle cascading overlaps.
- */
-function resolveOverlaps(
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  others: Array<{ x: number; y: number; w: number; h: number }>,
-  maxIter = 5
-): { x: number; y: number } {
-  for (let iter = 0; iter < maxIter; iter++) {
-    let found = false
-    for (const o of others) {
-      if (x < o.x + o.w && x + w > o.x && y < o.y + o.h && y + h > o.y) {
-        found = true
-        const pushes = [
-          { nx: o.x - w, ny: y, dist: Math.abs(x - (o.x - w)) },
-          { nx: o.x + o.w, ny: y, dist: Math.abs(x - (o.x + o.w)) },
-          { nx: x, ny: o.y - h, dist: Math.abs(y - (o.y - h)) },
-          { nx: x, ny: o.y + o.h, dist: Math.abs(y - (o.y + o.h)) },
-        ]
-        const best = pushes.reduce((a, b) => (a.dist < b.dist ? a : b))
-        x = best.nx
-        y = best.ny
-        break // re-check all monitors after adjustment
-      }
-    }
-    if (!found) break
-  }
-  return { x, y }
+  return (
+    <label className="flex items-center gap-1 text-xs text-gray-400">
+      {label}
+      <input
+        type="number"
+        step={1}
+        value={draft ?? value}
+        onChange={e => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={e => {
+          if (e.key === 'Enter') e.currentTarget.blur()
+          if (e.key === 'Escape') setDraft(null)
+        }}
+        className="w-20 bg-gray-800 border border-gray-700 focus:border-blue-500 rounded px-1.5 py-1 text-xs font-mono text-gray-200 outline-none"
+      />
+    </label>
+  )
 }
 
 export default function WindowsArrangementCanvas() {
   const { state, dispatch } = useStore()
+  const toast = useToast()
+  const [selectedId, setSelectedId] = useState<string | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [dimensions, setDimensions] = useState({ width: 800, height: 500 })
@@ -246,7 +165,8 @@ export default function WindowsArrangementCanvas() {
 
       // Fill
       ctx.fillStyle = color
-      ctx.globalAlpha = 0.15
+      const selected = state.useWindowsArrangement && selectedId === wp.monitorId
+      ctx.globalAlpha = selected ? 0.3 : 0.15
       ctx.beginPath()
       ctx.roundRect(x, y, w, h, 3)
       ctx.fill()
@@ -254,7 +174,7 @@ export default function WindowsArrangementCanvas() {
 
       // Border
       ctx.strokeStyle = color
-      ctx.lineWidth = dragging === wp.monitorId ? 2.5 : 1.5
+      ctx.lineWidth = dragging === wp.monitorId || selected ? 2.5 : 1.5
       ctx.beginPath()
       ctx.roundRect(x, y, w, h, 3)
       ctx.stroke()
@@ -301,17 +221,56 @@ export default function WindowsArrangementCanvas() {
         ctx.fillText(coordText, x + w - 8, coordY + 12)
       }
     }
-  }, [state.windowsArrangement, monitorMap, dimensions, displayScale, offsetX, offsetY, dragging, getMonitorIndex, toDisplayX, toDisplayY])
+  }, [state.windowsArrangement, monitorMap, dimensions, displayScale, offsetX, offsetY, dragging, selectedId, state.useWindowsArrangement, getMonitorIndex, toDisplayX, toDisplayY])
 
-  // Mouse handlers for dragging
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    if (!state.useWindowsArrangement) return
+  const selected = state.windowsArrangement.find(wp => wp.monitorId === selectedId) ?? null
+
+  /** Move a monitor to an exact position (typed or nudged), kept off its neighbours. */
+  const moveTo = useCallback((monitorId: string, x: number, y: number) => {
+    const pos = placeWithoutOverlap(monitorId, x, y, state.windowsArrangement, monitorMap)
+    if (!pos) {
+      toast.warning('That position overlaps another monitor')
+      return
+    }
+    if (pos.x !== x || pos.y !== y) toast('Moved next to the monitor it would have overlapped')
+    // A typed position is its own undo step, separate from nudges before or after it
+    dispatch({ type: 'END_CONTINUOUS_EDIT' })
+    dispatch({ type: 'MOVE_WINDOWS_MONITOR', monitorId, pixelX: pos.x, pixelY: pos.y })
+    dispatch({ type: 'END_CONTINUOUS_EDIT' })
+  }, [state.windowsArrangement, monitorMap, dispatch, toast])
+
+  // Arrow keys nudge the selected monitor: 1 px, or 10 px with Shift
+  useEffect(() => {
+    if (!selected || !state.useWindowsArrangement) return
+    const onKey = (e: KeyboardEvent) => {
+      const el = document.activeElement
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (el instanceof HTMLSelectElement || (el instanceof HTMLInputElement && el.type === 'number')) return
+      const step = e.shiftKey ? 10 : 1
+      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0
+      const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0
+      if (dx === 0 && dy === 0) return
+      e.preventDefault()
+      const x = selected.pixelX + dx
+      const y = selected.pixelY + dy
+      const pos = placeWithoutOverlap(selected.monitorId, x, y, state.windowsArrangement, monitorMap)
+      // Nudging into a neighbour just stops at its edge
+      if (pos && pos.x === x && pos.y === y) {
+        dispatch({ type: 'MOVE_WINDOWS_MONITOR', monitorId: selected.monitorId, pixelX: x, pixelY: y })
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selected, state.useWindowsArrangement, state.windowsArrangement, monitorMap, dispatch])
+
+  // Dragging, shared by mouse and touch. Points are client coordinates.
+  const startDrag = useCallback((point: { clientX: number; clientY: number }): boolean => {
     const rect = canvasRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const mx = e.clientX - rect.left
-    const my = e.clientY - rect.top
+    if (!state.useWindowsArrangement || !rect) return false
+    const mx = point.clientX - rect.left
+    const my = point.clientY - rect.top
 
-    // Find which monitor was clicked (reverse order for top-most first)
+    // Find which monitor was hit (reverse order for top-most first)
     for (let i = state.windowsArrangement.length - 1; i >= 0; i--) {
       const wp = state.windowsArrangement[i]
       const mon = monitorMap.get(wp.monitorId)
@@ -320,132 +279,37 @@ export default function WindowsArrangementCanvas() {
       const y = toDisplayY(wp.pixelY)
       const w = getStripWidth(mon) * displayScale
       const h = getStripHeight(mon) * displayScale
-
       if (mx >= x && mx <= x + w && my >= y && my <= y + h) {
+        setSelectedId(wp.monitorId)
         setDragging(wp.monitorId)
         setDragOffset({ x: mx - x, y: my - y })
         // Freeze the scale so auto-fit doesn't jitter while dragging
         setFrozenLayout({ displayScale, offsetX, offsetY })
-        return
+        return true
       }
     }
+    setSelectedId(null)
+    return false
   }, [state.windowsArrangement, state.useWindowsArrangement, monitorMap, displayScale, offsetX, offsetY, toDisplayX, toDisplayY])
 
-  const handleMouseMove = useCallback((e: React.MouseEvent) => {
-    if (!dragging) return
+  const moveDrag = useCallback((point: { clientX: number; clientY: number }) => {
     const rect = canvasRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const mx = e.clientX - rect.left
-    const my = e.clientY - rect.top
-
-    const rawPixelX = Math.round(toPixelX(mx - dragOffset.x))
-    const rawPixelY = Math.round(toPixelY(my - dragOffset.y))
-
-    // Snap to edges of other monitors
-    const snapped = computeSnap(
-      dragging, rawPixelX, rawPixelY,
-      state.windowsArrangement, monitorMap, displayScale
-    )
-
-    // Prevent overlap
-    const dragMon = monitorMap.get(dragging)
-    if (!dragMon) return
-    const otherRects = state.windowsArrangement
-      .filter(wp => wp.monitorId !== dragging)
-      .map(wp => {
-        const mon = monitorMap.get(wp.monitorId)
-        if (!mon) return null
-        return { x: wp.pixelX, y: wp.pixelY, w: getStripWidth(mon), h: getStripHeight(mon) }
-      })
-      .filter((r): r is { x: number; y: number; w: number; h: number } => r !== null)
-
-    const resolved = resolveOverlaps(
-      snapped.x, snapped.y,
-      getStripWidth(dragMon), getStripHeight(dragMon),
-      otherRects
-    )
-
-    dispatch({ type: 'MOVE_WINDOWS_MONITOR', monitorId: dragging, pixelX: resolved.x, pixelY: resolved.y })
+    const current = state.windowsArrangement.find(wp => wp.monitorId === dragging)
+    if (!current || !rect) return
+    const rawX = Math.round(toPixelX(point.clientX - rect.left - dragOffset.x))
+    const rawY = Math.round(toPixelY(point.clientY - rect.top - dragOffset.y))
+    const snapped = computeSnap(current.monitorId, rawX, rawY, state.windowsArrangement, monitorMap, displayScale)
+    const pos = placeWithoutOverlap(current.monitorId, snapped.x, snapped.y, state.windowsArrangement, monitorMap)
+    if (!pos || (pos.x === current.pixelX && pos.y === current.pixelY)) return
+    dispatch({ type: 'MOVE_WINDOWS_MONITOR', monitorId: current.monitorId, pixelX: pos.x, pixelY: pos.y })
   }, [dragging, dragOffset, toPixelX, toPixelY, dispatch, state.windowsArrangement, monitorMap, displayScale])
 
-  const handleMouseUp = useCallback(() => {
+  const endDrag = useCallback(() => {
+    if (!dragging) return
     setDragging(null)
     setFrozenLayout(null) // Unfreeze — let auto-fit recalculate
-  }, [])
-
-  // Touch handlers — same logic as mouse so dragging works on touch devices
-  const getCanvasCoords = useCallback((clientX: number, clientY: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect()
-    if (!rect) return null
-    return { mx: clientX - rect.left, my: clientY - rect.top }
-  }, [])
-
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    if (!state.useWindowsArrangement || e.touches.length !== 1) return
-    const coords = getCanvasCoords(e.touches[0].clientX, e.touches[0].clientY)
-    if (!coords) return
-    const { mx, my } = coords
-
-    for (let i = state.windowsArrangement.length - 1; i >= 0; i--) {
-      const wp = state.windowsArrangement[i]
-      const mon = monitorMap.get(wp.monitorId)
-      if (!mon) continue
-      const x = toDisplayX(wp.pixelX)
-      const y = toDisplayY(wp.pixelY)
-      const w = getStripWidth(mon) * displayScale
-      const h = getStripHeight(mon) * displayScale
-
-      if (mx >= x && mx <= x + w && my >= y && my <= y + h) {
-        setDragging(wp.monitorId)
-        setDragOffset({ x: mx - x, y: my - y })
-        setFrozenLayout({ displayScale, offsetX, offsetY })
-        e.preventDefault()
-        return
-      }
-    }
-  }, [state.windowsArrangement, state.useWindowsArrangement, monitorMap, displayScale, offsetX, offsetY, toDisplayX, toDisplayY, getCanvasCoords])
-
-  const handleTouchMove = useCallback((e: React.TouchEvent) => {
-    if (!dragging || e.touches.length !== 1) return
-    e.preventDefault()
-    const coords = getCanvasCoords(e.touches[0].clientX, e.touches[0].clientY)
-    if (!coords) return
-    const { mx, my } = coords
-
-    const rawPixelX = Math.round(toPixelX(mx - dragOffset.x))
-    const rawPixelY = Math.round(toPixelY(my - dragOffset.y))
-
-    const snapped = computeSnap(
-      dragging, rawPixelX, rawPixelY,
-      state.windowsArrangement, monitorMap, displayScale
-    )
-
-    const dragMon = monitorMap.get(dragging)
-    if (!dragMon) return
-    const otherRects = state.windowsArrangement
-      .filter(wp => wp.monitorId !== dragging)
-      .map(wp => {
-        const mon = monitorMap.get(wp.monitorId)
-        if (!mon) return null
-        return { x: wp.pixelX, y: wp.pixelY, w: getStripWidth(mon), h: getStripHeight(mon) }
-      })
-      .filter((r): r is { x: number; y: number; w: number; h: number } => r !== null)
-
-    const resolved = resolveOverlaps(
-      snapped.x, snapped.y,
-      getStripWidth(dragMon), getStripHeight(dragMon),
-      otherRects
-    )
-
-    dispatch({ type: 'MOVE_WINDOWS_MONITOR', monitorId: dragging, pixelX: resolved.x, pixelY: resolved.y })
-  }, [dragging, dragOffset, getCanvasCoords, toPixelX, toPixelY, dispatch, state.windowsArrangement, monitorMap, displayScale])
-
-  const handleTouchEnd = useCallback((e: React.TouchEvent) => {
-    if (e.touches.length === 0) {
-      setDragging(null)
-      setFrozenLayout(null)
-    }
-  }, [])
+    dispatch({ type: 'END_CONTINUOUS_EDIT' }) // each drag is its own undo step
+  }, [dragging, dispatch])
 
   // Compute validation warnings
   const warnings = useMemo(() => {
@@ -535,9 +399,31 @@ export default function WindowsArrangementCanvas() {
             >
               Reset to default
             </button>
+            <div className="w-px h-5 bg-gray-700" />
+            <div className="flex items-center gap-2" title="Exact position in pixels, as your OS reports it. Arrow keys nudge by 1 px, Shift+arrow by 10 px.">
+              <select
+                value={selected?.monitorId ?? ''}
+                onChange={e => setSelectedId(e.target.value || null)}
+                aria-label="Monitor to position"
+                className="max-w-44 bg-gray-800 border border-gray-700 focus:border-blue-500 rounded px-1.5 py-1 text-xs text-gray-200 outline-none"
+              >
+                <option value="">Select a monitor…</option>
+                {state.monitors.map(m => <option key={m.id} value={m.id}>{getMonitorDisplayName(m)}</option>)}
+              </select>
+              {selected && (
+                <>
+                  <CoordinateInput key={`x-${selected.monitorId}`} label="X" value={selected.pixelX} onCommit={x => moveTo(selected.monitorId, x, selected.pixelY)} />
+                  <CoordinateInput key={`y-${selected.monitorId}`} label="Y" value={selected.pixelY} onCommit={y => moveTo(selected.monitorId, selected.pixelX, y)} />
+                </>
+              )}
+            </div>
           </>
         )}
 
+        <div className="flex-1" />
+        <div className="flex items-center gap-1">
+          <UndoRedoButtons />
+        </div>
       </div>
 
       {/* Explanation when customizing (purpose of OS arrangement and empty area) — in flow so it’s always visible */}
@@ -575,14 +461,18 @@ export default function WindowsArrangementCanvas() {
             height: dimensions.height,
             touchAction: state.useWindowsArrangement ? 'none' : 'auto',
           }}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
-          onTouchEnd={handleTouchEnd}
-          onTouchCancel={handleTouchEnd}
+          onMouseDown={e => {
+            // Leave any focused field so arrow keys go to the monitor just clicked
+            if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+            startDrag(e)
+          }}
+          onMouseMove={moveDrag}
+          onMouseUp={endDrag}
+          onMouseLeave={endDrag}
+          onTouchStart={e => { if (e.touches.length === 1 && startDrag(e.touches[0])) e.preventDefault() }}
+          onTouchMove={e => { if (e.touches.length === 1) moveDrag(e.touches[0]) }}
+          onTouchEnd={e => { if (e.touches.length === 0) endDrag() }}
+          onTouchCancel={endDrag}
         />
 
         {/* Disabled overlay when checkbox is on */}
@@ -600,8 +490,8 @@ export default function WindowsArrangementCanvas() {
 
         {/* Help text when enabled */}
         {state.useWindowsArrangement && !dragging && (
-          <div className="absolute bottom-3 right-3 bg-gray-900/60 backdrop-blur px-2 py-1 rounded text-[10px] text-gray-500 select-none">
-            Drag monitors to match your OS display settings arrangement
+          <div className="absolute bottom-3 right-3 bg-gray-900/60 backdrop-blur px-2 py-1 rounded text-[10px] text-gray-400 select-none">
+            Drag monitors to match your OS display settings, or select one and type its exact X and Y
           </div>
         )}
       </div>

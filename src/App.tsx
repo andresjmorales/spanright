@@ -9,7 +9,10 @@ import TroubleshootingGuide from './components/TroubleshootingGuide'
 import InfoDialog from './components/InfoDialog'
 import { ToastProvider } from './components/Toast'
 import type { ActiveTab } from './types'
-import { getLayoutFromHash, clearLayoutHash } from './urlLayout'
+import { hasLayoutHash } from './urlLayout'
+import { useSession } from './useSession'
+import { useUndoRedoShortcuts } from './useUndoRedo'
+import { useEscapeKey } from './useEscapeKey'
 import { useViewport } from './useViewport'
 import { VIEWPORT_BP_DESKTOP } from './viewportConstants'
 import { IconClose, IconBook, IconLightbulb, IconWrench, IconInfoCircle, IconGitHub } from './icons'
@@ -35,6 +38,7 @@ function TabButton({ tab, label, active, onClick }: { tab: ActiveTab; label: str
 }
 
 function AboutDialog({ onClose }: { onClose: () => void }) {
+  useEscapeKey(onClose)
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
@@ -42,6 +46,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
         <button
           onClick={onClose}
           className="absolute top-3 right-3 text-gray-500 hover:text-gray-300 transition-colors"
+          aria-label="Close"
         >
           <IconClose className="w-5 h-5" />
         </button>
@@ -71,7 +76,7 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
             >
               Spanright Calibrate
             </a>
-            {' '}— Windows companion for measuring monitor gaps
+            {' '}— companion app for measuring monitor gaps on Windows and Linux
           </p>
           <p className="text-sm text-gray-300">
             Created by{' '}
@@ -103,6 +108,7 @@ function WelcomeDialog({ onClose }: { onClose: () => void }) {
     try { localStorage.setItem(WELCOME_SEEN_KEY, '1') } catch { /* storage unavailable */ }
     onClose()
   }
+  useEscapeKey(handleClose)
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -111,6 +117,7 @@ function WelcomeDialog({ onClose }: { onClose: () => void }) {
         <button
           onClick={handleClose}
           className="absolute top-3 right-3 text-gray-500 hover:text-gray-300 transition-colors z-10"
+          aria-label="Close"
         >
           <IconClose className="w-5 h-5" />
         </button>
@@ -129,7 +136,7 @@ function WelcomeDialog({ onClose }: { onClose: () => void }) {
                 <div className="text-sm font-medium text-gray-200">Add your monitors</div>
                 <div className="text-xs text-gray-400 mt-0.5">Pick presets from the sidebar or add custom ones. Optionally add bezel widths. Drag them on the canvas to match your desk layout.</div>
                 <div className="text-xs text-amber-400/80 mt-1">
-                  Windows user? Try{' '}
+                  On Windows or Linux? Try{' '}
                   <a
                     href={CALIBRATE_REPO_URL}
                     target="_blank"
@@ -205,22 +212,14 @@ function AppContent() {
   const hasSetInitialSidebarCollapse = useRef(false)
   const [forceDesktopView, setForceDesktopView] = useState(false)
 
-  // On mount: load layout from URL hash if present (skip on phone — we show it in MobileShell), else show welcome on first visit
+  const showEditor = !viewport.isPhone || forceDesktopView
+  useSession(showEditor)
+  useUndoRedoShortcuts()
+
+  // Welcome on the first visit, unless a share link brought them here
   useEffect(() => {
-    const layoutFromHash = getLayoutFromHash()
-    if (layoutFromHash && !viewport.isPhone) {
-      dispatch({
-        type: 'LOAD_LAYOUT',
-        monitors: layoutFromHash.monitors,
-        imagePosition: layoutFromHash.imagePosition,
-        windowsArrangement: layoutFromHash.windowsArrangement,
-      })
-      dispatch({ type: 'SET_ACTIVE_LAYOUT_NAME', name: null })
-      clearLayoutHash()
-    } else if (!layoutFromHash && !hasSeenWelcome()) {
-      setShowWelcome(true)
-    }
-  }, [viewport.isPhone, dispatch])
+    if (showEditor && !hasLayoutHash() && !hasSeenWelcome()) setShowWelcome(true)
+  }, [showEditor])
 
   // On tablet/narrow viewport, default sidebar to collapsed so canvas gets full width (once per load)
   useEffect(() => {
@@ -231,38 +230,10 @@ function AppContent() {
     }
   }, [viewport.width, dispatch])
 
-  // When user switches from phone shell to full editor, load layout from hash if present
-  useEffect(() => {
-    if (!forceDesktopView) return
-    const layoutFromHash = getLayoutFromHash()
-    if (layoutFromHash) {
-      dispatch({
-        type: 'LOAD_LAYOUT',
-        monitors: layoutFromHash.monitors,
-        imagePosition: layoutFromHash.imagePosition,
-        windowsArrangement: layoutFromHash.windowsArrangement,
-      })
-      dispatch({ type: 'SET_ACTIVE_LAYOUT_NAME', name: null })
-      clearLayoutHash()
-    }
-  }, [forceDesktopView, dispatch])
-
-  // Warn on page refresh/close if there are unsaved monitors
-  useEffect(() => {
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (state.monitors.length > 0 && !state.activeLayoutName) {
-        e.preventDefault()
-        e.returnValue = ''
-      }
-    }
-    window.addEventListener('beforeunload', handleBeforeUnload)
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [state.monitors.length, state.activeLayoutName])
-
   const setTab = (t: ActiveTab) => dispatch({ type: 'SET_ACTIVE_TAB', tab: t })
 
   // Phone: show informational shell unless user chose to open full editor
-  if (viewport.isPhone && !forceDesktopView) {
+  if (!showEditor) {
     return (
       <div className="h-screen flex flex-col bg-gray-950 overflow-hidden">
         <MobileShell onOpenFullEditor={() => setForceDesktopView(true)} />
@@ -291,7 +262,7 @@ function AppContent() {
         <div className="flex items-center gap-1 sm:gap-2 flex-wrap justify-end">
           <button
             onClick={() => setShowWelcome(true)}
-            className="flex items-center gap-1.5 text-gray-500 hover:text-gray-300 transition-colors px-2 py-1 rounded hover:bg-gray-800"
+            className="flex items-center gap-1.5 text-gray-400 hover:text-gray-200 transition-colors px-2 py-1 rounded hover:bg-gray-800"
             title="Quick Start"
           >
             <IconBook className="w-4 h-4 shrink-0" />
@@ -299,7 +270,7 @@ function AppContent() {
           </button>
           <button
             onClick={() => dispatch({ type: 'SET_SHOW_HOW_IT_WORKS', value: true })}
-            className="flex items-center gap-1.5 text-gray-500 hover:text-gray-300 transition-colors px-2 py-1 rounded hover:bg-gray-800"
+            className="flex items-center gap-1.5 text-gray-400 hover:text-gray-200 transition-colors px-2 py-1 rounded hover:bg-gray-800"
             title="How It Works"
           >
             <IconLightbulb className="w-4 h-4 shrink-0" />
@@ -307,7 +278,7 @@ function AppContent() {
           </button>
           <button
             onClick={() => dispatch({ type: 'SET_SHOW_TROUBLESHOOTING_GUIDE', value: true })}
-            className="flex items-center gap-1.5 text-gray-500 hover:text-gray-300 transition-colors px-2 py-1 rounded hover:bg-gray-800"
+            className="flex items-center gap-1.5 text-gray-400 hover:text-gray-200 transition-colors px-2 py-1 rounded hover:bg-gray-800"
             title="Troubleshooting Guide"
           >
             <IconWrench className="w-4 h-4 shrink-0" />
@@ -315,7 +286,7 @@ function AppContent() {
           </button>
           <button
             onClick={() => setShowAbout(true)}
-            className="flex items-center gap-1.5 text-gray-500 hover:text-gray-300 transition-colors px-2 py-1 rounded hover:bg-gray-800"
+            className="flex items-center gap-1.5 text-gray-400 hover:text-gray-200 transition-colors px-2 py-1 rounded hover:bg-gray-800"
             title="About Spanright"
           >
             <IconInfoCircle className="w-4 h-4 shrink-0" />
@@ -325,7 +296,7 @@ function AppContent() {
             href={GITHUB_REPO_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center text-gray-500 hover:text-gray-300 transition-colors px-2 py-1 rounded hover:bg-gray-800"
+            className="flex items-center text-gray-400 hover:text-gray-200 transition-colors px-2 py-1 rounded hover:bg-gray-800"
             title="View on GitHub"
           >
             <IconGitHub className="w-4 h-4" />
@@ -344,9 +315,9 @@ function AppContent() {
           target="_blank"
           rel="noopener noreferrer"
           className="hidden sm:flex items-center gap-1.5 text-[11px] text-amber-400/80 hover:text-amber-300 transition-colors px-2.5 py-1 mb-0.5 rounded-full border border-amber-500/20 hover:border-amber-500/40 hover:bg-amber-500/5 whitespace-nowrap"
-          title="Spanright Calibrate — Windows companion tool for measuring physical monitor gaps"
+          title="Spanright Calibrate: companion app for Windows and Linux that measures the gaps between your monitors"
         >
-          <span>✨ New calibration companion tool</span>
+          <span>Measure your gaps with Spanright Calibrate</span>
         </a>
       </div>
 

@@ -197,15 +197,9 @@ export function buildShareUrl(
   return url.toString()
 }
 
-/** Write the layout hash to the current URL (pushes a new history entry). */
-export function setLayoutHash(
-  monitors: LayoutEntry[],
-  imagePosition?: SavedImagePosition | null,
-  windowsArrangement?: SavedWindowsPosition[] | null,
-): string {
-  const encoded = encodeLayout(monitors, imagePosition, windowsArrangement)
-  window.location.hash = `${HASH_KEY}=${encoded}`
-  return window.location.href
+/** True when the URL carries a layout, readable or not. */
+export function hasLayoutHash(): boolean {
+  return new URLSearchParams(window.location.hash.slice(1)).has(HASH_KEY)
 }
 
 /** Remove the layout param from the URL hash without adding a history entry. */

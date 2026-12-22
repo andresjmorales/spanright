@@ -1,4 +1,5 @@
 import type { Monitor, SourceImage, WindowsMonitorPosition, FillMode } from './types'
+import { getCoverRect } from './utils'
 
 export interface FillSettings {
   mode: FillMode
@@ -34,26 +35,42 @@ export function rotatedImageCanvas(sourceImage: SourceImage): HTMLCanvasElement 
   return canvas
 }
 
+interface Rect { x: number; y: number; w: number; h: number }
+
 /**
- * Get the source rect for the physical intersection, in the coordinates of the element
- * actually drawn from (the original image, or the already-rotated canvas from rotatedImageCanvas).
+ * How one image layer lands on one monitor: `src` in pixels of the element drawn from (the original
+ * image, or the already-rotated canvas from rotatedImageCanvas) and `dst` in pixels of the monitor's
+ * strip. Null when the image doesn't touch the monitor.
  */
-function getSourceRect(
-  sourceImage: SourceImage,
-  imgLeft: number, imgTop: number, imgW: number, imgH: number,
-  intLeft: number, intTop: number, intRight: number, intBottom: number
-): { srcX: number; srcY: number; srcW: number; srcH: number } {
-  const rot = sourceImage.rotation ?? 0
-  const quarterTurn = rot === 90 || rot === 270
-  const srcElW = quarterTurn ? sourceImage.naturalHeight : sourceImage.naturalWidth
-  const srcElH = quarterTurn ? sourceImage.naturalWidth : sourceImage.naturalHeight
-  const scaleX = srcElW / imgW
-  const scaleY = srcElH / imgH
+export function computeLayerDraw(
+  monitor: Pick<Monitor, 'physicalX' | 'physicalY' | 'physicalWidth' | 'physicalHeight'>,
+  strip: { width: number; height: number },
+  image: Pick<SourceImage, 'physicalX' | 'physicalY' | 'physicalWidth' | 'physicalHeight' | 'naturalWidth' | 'naturalHeight' | 'rotation'>,
+): { src: Rect; dst: Rect } | null {
+  const left = Math.max(monitor.physicalX, image.physicalX)
+  const top = Math.max(monitor.physicalY, image.physicalY)
+  const right = Math.min(monitor.physicalX + monitor.physicalWidth, image.physicalX + image.physicalWidth)
+  const bottom = Math.min(monitor.physicalY + monitor.physicalHeight, image.physicalY + image.physicalHeight)
+  if (left >= right || top >= bottom) return null
+
+  const quarterTurn = image.rotation === 90 || image.rotation === 270
+  const srcScaleX = (quarterTurn ? image.naturalHeight : image.naturalWidth) / image.physicalWidth
+  const srcScaleY = (quarterTurn ? image.naturalWidth : image.naturalHeight) / image.physicalHeight
+  const dstScaleX = strip.width / monitor.physicalWidth
+  const dstScaleY = strip.height / monitor.physicalHeight
   return {
-    srcX: (intLeft - imgLeft) * scaleX,
-    srcY: (intTop - imgTop) * scaleY,
-    srcW: (intRight - intLeft) * scaleX,
-    srcH: (intBottom - intTop) * scaleY,
+    src: {
+      x: (left - image.physicalX) * srcScaleX,
+      y: (top - image.physicalY) * srcScaleY,
+      w: (right - left) * srcScaleX,
+      h: (bottom - top) * srcScaleY,
+    },
+    dst: {
+      x: (left - monitor.physicalX) * dstScaleX,
+      y: (top - monitor.physicalY) * dstScaleY,
+      w: (right - left) * dstScaleX,
+      h: (bottom - top) * dstScaleY,
+    },
   }
 }
 
@@ -68,23 +85,10 @@ export interface OutputResult {
   hasUncoveredMonitorArea: boolean
   /** Either kind of empty area: the fill options matter */
   hasEmptyArea: boolean
+  /** The browser can't allocate a canvas this big, so there is nothing to show or export. */
+  tooLarge: boolean
 }
 
-/**
- * Generate the final stitched wallpaper image.
- *
- * Uses two coordinate spaces:
- * - Physical layout: determines what portion of the source image each monitor sees
- * - Windows arrangement: determines where each monitor sits in the virtual desktop (pixel positions)
- *
- * Output matches the Windows virtual desktop bounding box: each monitor is drawn at its
- * (pixelX, pixelY) position. This supports side-by-side, stacked vertical, and mixed layouts.
- *
- * Steps:
- * 1. Compute bounding box of all monitors in Windows arrangement (min/max X and Y).
- * 2. Output dimensions = (maxX - minX) × (maxY - minY).
- * 3. For each monitor, draw its strip at (pixelX - minX, pixelY - minY).
- */
 /**
  * Whether integer rects (strip pixel coords) fully cover a w×h strip.
  * Coordinate compression: split the strip at every rect edge, then check each cell.
@@ -153,6 +157,30 @@ export function computeOutputLayout(
   }
 }
 
+/** Alpha of the top-left pixel; 0 when the canvas can't be read at all. */
+function readAlpha(ctx: CanvasRenderingContext2D): number {
+  try {
+    return ctx.getImageData(0, 0, 1, 1).data[3]
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Generate the final stitched wallpaper image.
+ *
+ * Uses two coordinate spaces:
+ * - Physical layout: determines what portion of the source image each monitor sees
+ * - Windows arrangement: determines where each monitor sits in the virtual desktop (pixel positions)
+ *
+ * Output matches the Windows virtual desktop bounding box: each monitor is drawn at its
+ * (pixelX, pixelY) position. This supports side-by-side, stacked vertical, and mixed layouts.
+ *
+ * Steps:
+ * 1. Compute bounding box of all monitors in Windows arrangement (min/max X and Y).
+ * 2. Output dimensions = (maxX - minX) × (maxY - minY).
+ * 3. For each monitor, draw its strip at (pixelX - minX, pixelY - minY).
+ */
 export function generateOutput(
   monitors: Monitor[],
   images: SourceImage[],
@@ -170,6 +198,16 @@ export function generateOutput(
   outputCanvas.width = totalWidth
   outputCanvas.height = totalHeight
   const ctx = outputCanvas.getContext('2d')!
+  // Past its size limit a browser hands out a canvas that silently ignores drawing: test one pixel
+  ctx.fillRect(0, 0, 1, 1)
+  const tooLarge = readAlpha(ctx) === 0
+  ctx.clearRect(0, 0, 1, 1)
+  if (tooLarge) {
+    return { canvas: outputCanvas, width: totalWidth, height: totalHeight, monitors: layout.strips, hasBlackBars: false, hasUncoveredMonitorArea: false, hasEmptyArea: false, tooLarge }
+  }
+  // Matters for rotated layers, which are drawn from a canvas: the default ('low') aliases fine detail
+  // when shrinking those. Browsers already downscale <img> sources well.
+  ctx.imageSmoothingQuality = 'high'
 
   const fillMode = fill?.mode ?? 'solid'
   const solidColor = fill?.solidColor ?? '#000000'
@@ -190,14 +228,6 @@ export function generateOutput(
   }))
 
   for (const { monitor, stripWidth: sw, stripHeight: sh, stripX: drawX, stripY: drawY } of layout.strips) {
-
-    const monLeft = monitor.physicalX
-    const monTop = monitor.physicalY
-    const monRight = monLeft + monitor.physicalWidth
-    const monBottom = monTop + monitor.physicalHeight
-    const monScaleX = sw / monitor.physicalWidth
-    const monScaleY = sh / monitor.physicalHeight
-
     // Clip to this monitor's strip so a layer can never bleed into a neighbouring strip
     ctx.save()
     ctx.beginPath()
@@ -207,39 +237,17 @@ export function generateOutput(
     const covered: { l: number; t: number; r: number; b: number }[] = []
 
     for (const { image: sourceImage, element: sourceElement } of layers) {
-      const imgLeft = sourceImage.physicalX
-      const imgTop = sourceImage.physicalY
-      const imgW = sourceImage.physicalWidth
-      const imgH = sourceImage.physicalHeight
-
-      const intLeft = Math.max(monLeft, imgLeft)
-      const intTop = Math.max(monTop, imgTop)
-      const intRight = Math.min(monRight, imgLeft + imgW)
-      const intBottom = Math.min(monBottom, imgTop + imgH)
-
-      if (intLeft < intRight && intTop < intBottom) {
-        const { srcX, srcY, srcW, srcH } = getSourceRect(
-          sourceImage, imgLeft, imgTop, imgW, imgH,
-          intLeft, intTop, intRight, intBottom
-        )
-        const dstX = (intLeft - monLeft) * monScaleX
-        const dstY = (intTop - monTop) * monScaleY
-        const dstW = (intRight - intLeft) * monScaleX
-        const dstH = (intBottom - intTop) * monScaleY
-
-        ctx.drawImage(
-          sourceElement,
-          srcX, srcY, srcW, srcH,
-          drawX + dstX, drawY + dstY, dstW, dstH
-        )
-        const rc = {
-          l: Math.max(0, Math.round(dstX)),
-          t: Math.max(0, Math.round(dstY)),
-          r: Math.min(sw, Math.round(dstX + dstW)),
-          b: Math.min(sh, Math.round(dstY + dstH)),
-        }
-        if (rc.l < rc.r && rc.t < rc.b) covered.push(rc)
+      const draw = computeLayerDraw(monitor, { width: sw, height: sh }, sourceImage)
+      if (!draw) continue
+      const { src, dst } = draw
+      ctx.drawImage(sourceElement, src.x, src.y, src.w, src.h, drawX + dst.x, drawY + dst.y, dst.w, dst.h)
+      const rc = {
+        l: Math.max(0, Math.round(dst.x)),
+        t: Math.max(0, Math.round(dst.y)),
+        r: Math.min(sw, Math.round(dst.x + dst.w)),
+        b: Math.min(sh, Math.round(dst.y + dst.h)),
       }
+      if (rc.l < rc.r && rc.t < rc.b) covered.push(rc)
     }
     if (!hasUncoveredMonitorArea && !isStripCovered(sw, sh, covered)) hasUncoveredMonitorArea = true
 
@@ -251,29 +259,22 @@ export function generateOutput(
   const primary = layers[0]
   if (fillMode === 'blur' && primary) {
     const sourceElement = primary.element
-    const blurCanvas = document.createElement('canvas')
-    blurCanvas.width = totalWidth
-    blurCanvas.height = totalHeight
-    const blurCtx = blurCanvas.getContext('2d')!
-    const coverAspect = totalWidth / totalHeight
-    const imgAspect = sourceElement.width / sourceElement.height
-    let drawW: number, drawH: number
-    if (imgAspect > coverAspect) {
-      drawH = totalHeight
-      drawW = drawH * imgAspect
-    } else {
-      drawW = totalWidth
-      drawH = drawW / imgAspect
-    }
-    const bDrawX = (totalWidth - drawW) / 2
-    const bDrawY = (totalHeight - drawH) / 2
-    blurCtx.drawImage(sourceElement, bDrawX, bDrawY, drawW, drawH)
+    // Cover an area larger than the output by the blur's reach, so the blur has real pixels to
+    // average at the borders instead of fading to transparent there.
+    const bleed = FILL_BLUR_RADIUS_PX * 3
+    const cover = getCoverRect(sourceElement.width / sourceElement.height, {
+      x: 0, y: 0, width: totalWidth + bleed * 2, height: totalHeight + bleed * 2,
+    })
+    const bleedCanvas = document.createElement('canvas')
+    bleedCanvas.width = totalWidth + bleed * 2
+    bleedCanvas.height = totalHeight + bleed * 2
+    bleedCanvas.getContext('2d')!.drawImage(sourceElement, cover.x, cover.y, cover.width, cover.height)
     const blurredCanvas = document.createElement('canvas')
     blurredCanvas.width = totalWidth
     blurredCanvas.height = totalHeight
     const blurredCtx = blurredCanvas.getContext('2d')!
     blurredCtx.filter = `blur(${FILL_BLUR_RADIUS_PX}px)`
-    blurredCtx.drawImage(blurCanvas, 0, 0)
+    blurredCtx.drawImage(bleedCanvas, -bleed, -bleed)
     ctx.globalCompositeOperation = 'destination-over'
     ctx.drawImage(blurredCanvas, 0, 0)
     ctx.globalCompositeOperation = 'source-over'
@@ -297,5 +298,6 @@ export function generateOutput(
     hasBlackBars,
     hasUncoveredMonitorArea,
     hasEmptyArea: hasBlackBars || hasUncoveredMonitorArea,
+    tooLarge: false,
   }
 }

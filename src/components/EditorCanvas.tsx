@@ -4,7 +4,9 @@ import type Konva from 'konva'
 import { useStore, getFocusImage, CANVAS_SCALE_MIN, CANVAS_SCALE_MAX, DEFAULT_CANVAS_SCALE, type ImageReorder } from '../store'
 import { formatDimension, getMonitorsBoundingBox, getMonitorDisplayName, getBezelInches, adaptSavedPositionToAspectRatio, INCHES_PER_CM, getSourceImageAspect, getSourceImagePixelSize, getCoverRect } from '../utils'
 import { useToast } from './Toast'
-import { IconUndo, IconRedo, IconCheck, IconKebabVertical } from '../icons'
+import { IconCheck, IconKebabVertical } from '../icons'
+import { clampCanvasOffset, computeFitView } from '../canvasView'
+import UndoRedoButtons from './UndoRedoButtons'
 import type { Monitor, SourceImage, Bezels } from '../types'
 import { rotatedImageCanvas } from '../generateOutput'
 import {
@@ -12,6 +14,7 @@ import {
   PHYS_MAX_X,
   PHYS_MIN_Y,
   PHYS_MAX_Y,
+  PRESETS_SIDEBAR_COVER_PX,
 } from '../canvasConstants'
 import {
   getImagePositionBookmark,
@@ -347,7 +350,7 @@ function RulerOverlay({
 }
 
 export default function EditorCanvas() {
-  const { state, dispatch, canUndo, canRedo, undoLabel, redoLabel } = useStore()
+  const { state, dispatch } = useStore()
   const toast = useToast()
   const addImageFiles = useAddImageFiles()
   // Each layer as displayed: the original element, or a pre-rotated canvas so the Konva node
@@ -446,22 +449,25 @@ export default function EditorCanvas() {
     return () => observer.disconnect()
   }, [])
 
+  /** Canvas pixels hidden behind the open presets panel. */
+  const coveredLeft = state.presetsSidebarCollapsed || state.eyedropperActive ? 0 : PRESETS_SIDEBAR_COVER_PX
+
   // Fit view to all monitors (defined before keyboard effect so it can be in the effect deps)
-  const fitView = useCallback(() => {
-    if (state.monitors.length === 0) return
-    const bbox = getMonitorsBoundingBox(state.monitors)
-    const padding = 40 // canvas pixels of padding
-    const availW = dimensions.width - padding * 2
-    const availH = dimensions.height - padding * 2
-    const scaleX = availW / bbox.width
-    const scaleY = availH / bbox.height
-    const newScale = Math.max(CANVAS_SCALE_MIN, Math.min(CANVAS_SCALE_MAX, Math.min(scaleX, scaleY)))
-    const newOffsetX = padding - bbox.minX * newScale + (availW - bbox.width * newScale) / 2
-    const newOffsetY = padding - bbox.minY * newScale + (availH - bbox.height * newScale) / 2
-    dispatch({ type: 'SET_CANVAS_SCALE', scale: newScale })
-    dispatch({ type: 'SET_CANVAS_OFFSET', x: newOffsetX, y: newOffsetY })
-    toast('Fitted to view')
-  }, [state.monitors, dimensions, dispatch, toast])
+  const fitView = useCallback((quiet = false) => {
+    const el = containerRef.current
+    if (state.monitors.length === 0 || !el) return
+    const canvas = { width: el.clientWidth, height: el.clientHeight }
+    // On a canvas too narrow to fit anything beside the panel, use the full width
+    const cover = canvas.width - coveredLeft >= coveredLeft ? coveredLeft : 0
+    const view = computeFitView(getMonitorsBoundingBox(state.monitors), canvas, cover, { min: CANVAS_SCALE_MIN, max: CANVAS_SCALE_MAX })
+    dispatch({ type: 'SET_VIEW', ...view })
+    if (!quiet) toast('Fitted to view')
+  }, [state.monitors, coveredLeft, dispatch, toast])
+
+  // A layout was loaded (saved, quick or shared): bring it into view
+  useEffect(() => {
+    if (state.pendingFit) fitView(true)
+  }, [state.pendingFit, fitView])
 
   // Keyboard shortcuts (skip when typing in inputs so we don't delete monitors or nudge)
   useEffect(() => {
@@ -474,26 +480,6 @@ export default function EditorCanvas() {
         (target as HTMLElement).isContentEditable
       )
       if (isEditable) return
-
-      // Undo: Ctrl+Z
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault()
-        if (canUndo) {
-          toast(`Undo: ${undoLabel}`)
-          dispatch({ type: 'UNDO' })
-        }
-        return
-      }
-      // Redo: Ctrl+Shift+Z or Ctrl+Y
-      if (((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z') ||
-          ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y')) {
-        e.preventDefault()
-        if (canRedo) {
-          toast(`Redo: ${redoLabel}`)
-          dispatch({ type: 'REDO' })
-        }
-        return
-      }
 
       // Delete/Backspace: remove image when image selected, else remove selected monitor
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -616,10 +602,6 @@ export default function EditorCanvas() {
     state.gridSize,
     state.eyedropperActive,
     state.smartAlign,
-    canUndo,
-    canRedo,
-    undoLabel,
-    redoLabel,
     fitView,
     dispatch,
     toast,
@@ -681,16 +663,8 @@ export default function EditorCanvas() {
   const scale = state.canvasScale
 
   // Clamp panning to workspace bounds (synchronous — no jitter)
-  const OVERFLOW = 80 // extra screen pixels past the boundary edge
-  const clampOffset = useCallback((ox: number, oy: number, w: number, h: number, s: number) => {
-    const minOX = w - PHYS_MAX_X * s - OVERFLOW
-    const maxOX = -PHYS_MIN_X * s + OVERFLOW
-    const minOY = h - PHYS_MAX_Y * s - OVERFLOW
-    const maxOY = -PHYS_MIN_Y * s + OVERFLOW
-    const cx = minOX <= maxOX ? Math.max(minOX, Math.min(maxOX, ox)) : (minOX + maxOX) / 2
-    const cy = minOY <= maxOY ? Math.max(minOY, Math.min(maxOY, oy)) : (minOY + maxOY) / 2
-    return { x: cx, y: cy }
-  }, [])
+  const clampOffset = useCallback((ox: number, oy: number, w: number, h: number, s: number) =>
+    clampCanvasOffset(ox, oy, w, h, s, coveredLeft), [coveredLeft])
 
   const { x: offsetX, y: offsetY } = clampOffset(
     state.canvasOffsetX, state.canvasOffsetY,
@@ -914,14 +888,7 @@ export default function EditorCanvas() {
           const w = container.clientWidth
           const h = container.clientHeight
           const s = state.canvasScale
-          const OVERFLOW = 80
-          const minOX = w - PHYS_MAX_X * s - OVERFLOW
-          const maxOX = -PHYS_MIN_X * s + OVERFLOW
-          const minOY = h - PHYS_MAX_Y * s - OVERFLOW
-          const maxOY = -PHYS_MIN_Y * s + OVERFLOW
-          const clamp = (v: number, lo: number, hi: number) => (lo <= hi ? Math.max(lo, Math.min(hi, v)) : (lo + hi) / 2)
-          const dropOffsetX = clamp(state.canvasOffsetX, minOX, maxOX)
-          const dropOffsetY = clamp(state.canvasOffsetY, minOY, maxOY)
+          const { x: dropOffsetX, y: dropOffsetY } = clampOffset(state.canvasOffsetX, state.canvasOffsetY, w, h, s)
           const physCursorX = (canvasX - dropOffsetX) / s
           const physCursorY = (canvasY - dropOffsetY) / s
           // Calculate physical dimensions so we can center on cursor
@@ -1783,32 +1750,7 @@ export default function EditorCanvas() {
 
       {/* Undo/Redo + Canvas menu (top-right) */}
       <div className="absolute top-8 right-3 flex items-center gap-1.5 select-none z-10">
-        <button
-          onClick={() => {
-            if (canUndo) {
-              toast(`Undo: ${undoLabel}`)
-              dispatch({ type: 'UNDO' })
-            }
-          }}
-          disabled={!canUndo || state.eyedropperActive}
-          className="bg-gray-900/80 backdrop-blur hover:bg-gray-800/90 text-gray-400 hover:text-gray-200 disabled:text-gray-600 disabled:hover:bg-gray-900/80 p-1.5 rounded transition-colors"
-          title={canUndo ? `Undo: ${undoLabel} (Ctrl+Z)` : 'Nothing to undo'}
-        >
-          <IconUndo className="w-3.5 h-3.5" />
-        </button>
-        <button
-          onClick={() => {
-            if (canRedo) {
-              toast(`Redo: ${redoLabel}`)
-              dispatch({ type: 'REDO' })
-            }
-          }}
-          disabled={!canRedo || state.eyedropperActive}
-          className="bg-gray-900/80 backdrop-blur hover:bg-gray-800/90 text-gray-400 hover:text-gray-200 disabled:text-gray-600 disabled:hover:bg-gray-900/80 p-1.5 rounded transition-colors"
-          title={canRedo ? `Redo: ${redoLabel} (Ctrl+Shift+Z)` : 'Nothing to redo'}
-        >
-          <IconRedo className="w-3.5 h-3.5" />
-        </button>
+        <UndoRedoButtons disabled={state.eyedropperActive} />
         <CanvasMenuInner
           hasMonitors={state.monitors.length > 0}
           imageCount={state.images.length}
@@ -1896,7 +1838,7 @@ export default function EditorCanvas() {
             </button>
             <div className="w-px h-3 bg-gray-700 mx-0.5" />
             <button
-              onClick={fitView}
+              onClick={() => fitView()}
               className="hover:text-white transition-colors px-1"
               title="Fit view (F)"
             >

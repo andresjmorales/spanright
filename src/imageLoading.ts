@@ -1,11 +1,11 @@
 import { v4 as uuidv4 } from 'uuid'
 import type { Monitor, SavedImagePosition, SourceImage } from './types'
-import { adaptSavedPositionToAspectRatio, getCoverRect } from './utils'
+import { adaptSavedPositionToAspectRatio, getCoverRect, getMonitorsBoundingBox } from './utils'
 
 /** Default physical size of a freshly placed image: its longer side is six feet. */
 const DEFAULT_IMAGE_LONG_SIDE_IN = 72
 
-export type ImagePlacementSource = 'layout' | 'bookmark' | 'monitor' | 'replace' | 'default'
+export type ImagePlacementSource = 'layout' | 'bookmark' | 'monitor' | 'cover' | 'replace' | 'default'
 
 export interface ImagePlacement {
   x: number
@@ -35,7 +35,7 @@ export function readImageFile(file: File): Promise<HTMLImageElement> {
  *
  * - Replacing an existing layer keeps that layer's footprint (adapted to the new aspect ratio).
  * - The first image on the canvas prefers the layout's saved image position, then the bookmark,
- *   then the default size centered on `center`.
+ *   then covers all monitors; with no monitors yet, the default size centered on `center`.
  * - Additional images cover `targetMonitor` when given (dropped onto / selected monitor), else
  *   the default size centered on `center`.
  */
@@ -43,12 +43,13 @@ export function computeImagePlacement(opts: {
   aspect: number
   isFirstImage: boolean
   center: { x: number; y: number }
+  monitors: Monitor[]
   replacing?: SourceImage | null
   targetMonitor?: Monitor | null
   layoutPosition?: SavedImagePosition | null
   bookmarkPosition?: SavedImagePosition | null
 }): ImagePlacement {
-  const { aspect, isFirstImage, center, replacing, targetMonitor, layoutPosition, bookmarkPosition } = opts
+  const { aspect, isFirstImage, center, monitors, replacing, targetMonitor, layoutPosition, bookmarkPosition } = opts
 
   if (replacing) {
     const prev: SavedImagePosition = {
@@ -65,6 +66,10 @@ export function computeImagePlacement(opts: {
   }
   if (isFirstImage && bookmarkPosition) {
     return { ...adaptSavedPositionToAspectRatio(bookmarkPosition, aspect), source: 'bookmark' }
+  }
+  if (isFirstImage && monitors.length > 0) {
+    const { minX, minY, width, height } = getMonitorsBoundingBox(monitors)
+    return { ...getCoverRect(aspect, { x: minX, y: minY, width, height }), source: 'cover' }
   }
   if (!isFirstImage && targetMonitor) {
     const rect = getCoverRect(aspect, {
@@ -112,6 +117,7 @@ export function placementToastMessage(source: ImagePlacementSource, fileName: st
     case 'layout': return 'Image positioned from saved layout'
     case 'bookmark': return 'Image positioned from bookmark'
     case 'monitor': return monitorName ? `Image added to fill ${monitorName}` : `Image added: ${fileName}`
+    case 'cover': return 'Image sized to cover your monitors'
     case 'replace': return `Image replaced: ${fileName}`
     default: return `Image loaded: ${fileName}`
   }

@@ -61,6 +61,7 @@ export function useAddImageFiles() {
         aspect: el.naturalWidth / el.naturalHeight,
         isFirstImage: count === 0,
         center,
+        monitors,
         replacing: replaceThis,
         targetMonitor,
         layoutPosition: loadedLayoutImagePosition,

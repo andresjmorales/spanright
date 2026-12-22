@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEscapeKey } from '../useEscapeKey'
 
 interface EditorShortcutsDialogProps {
   onClose: () => void
@@ -17,13 +17,7 @@ function ShortcutRow({ keys, description }: { keys: string; description: string 
 }
 
 export default function EditorShortcutsDialog({ onClose }: EditorShortcutsDialogProps) {
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', handleKey)
-    return () => window.removeEventListener('keydown', handleKey)
-  }, [onClose])
+  useEscapeKey(onClose)
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -50,7 +44,7 @@ export default function EditorShortcutsDialog({ onClose }: EditorShortcutsDialog
               Editor shortcuts
             </h2>
             <p className="text-xs text-gray-500 mt-0.5">
-              Physical Layout canvas · Use ⌘ on Mac instead of Ctrl where shown
+              Physical Layout canvas (undo and redo work on every tab) · Use ⌘ on Mac instead of Ctrl where shown
             </p>
           </div>
 

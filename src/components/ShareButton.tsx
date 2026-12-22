@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { useStore, getPrimaryImage } from '../store'
+import { useStore } from '../store'
 import { buildShareUrl } from '../urlLayout'
 import { useToast } from './Toast'
-import { getSourceImageAspect } from '../utils'
+import { currentImagePosition, serializeArrangement, serializeMonitors } from '../layoutSnapshot'
 import { IconCheckSimple, IconShare } from '../icons'
 
 export default function ShareButton() {
@@ -13,35 +13,7 @@ export default function ShareButton() {
   const hasMonitors = state.monitors.length > 0
 
   const handleShare = async () => {
-    const monitors = state.monitors.map(m => ({
-      preset: m.preset,
-      physicalX: m.physicalX,
-      physicalY: m.physicalY,
-      rotation: m.rotation,
-      displayName: m.displayName,
-      bezels: m.bezels,
-    }))
-
-    // Share links carry one image position: the primary (bottom) layer
-    const primary = getPrimaryImage(state)
-    const imagePosition = primary
-      ? {
-          x: primary.physicalX,
-          y: primary.physicalY,
-          width: primary.physicalWidth,
-          height: primary.physicalHeight,
-          aspectRatio: getSourceImageAspect(primary),
-        }
-      : state.loadedLayoutImagePosition ?? null
-
-    const windowsArrangement = state.useWindowsArrangement
-      ? state.monitors.map(m => {
-          const wp = state.windowsArrangement.find(w => w.monitorId === m.id)
-          return { pixelX: wp?.pixelX ?? 0, pixelY: wp?.pixelY ?? 0 }
-        })
-      : null
-
-    const url = buildShareUrl(monitors, imagePosition, windowsArrangement)
+    const url = buildShareUrl(serializeMonitors(state.monitors), currentImagePosition(state), serializeArrangement(state))
 
     try {
       await navigator.clipboard.writeText(url)
@@ -50,7 +22,8 @@ export default function ShareButton() {
       setTimeout(() => setCopied(false), 2000)
     } catch {
       // Clipboard API not available — update the hash so the user can copy manually
-      window.location.hash = url.split('#')[1] ?? ''
+      // (replaceState: assigning location.hash would load the layout again as if a link had been opened)
+      history.replaceState(null, '', url)
       toast('Share link set in URL. Copy it from the address bar.')
     }
   }
@@ -62,7 +35,7 @@ export default function ShareButton() {
       className={`text-xs px-2.5 py-1 rounded border transition-colors disabled:opacity-40 disabled:cursor-default min-w-[7rem] justify-center ${
         copied
           ? 'bg-green-600/20 text-green-400 border-green-500/50'
-          : 'bg-gray-800 text-gray-500 border-gray-700 hover:text-gray-300'
+          : 'bg-gray-800 text-gray-300 border-gray-700 hover:text-white hover:bg-gray-700'
       }`}
       title={hasMonitors ? 'Copy shareable link to clipboard' : 'Add monitors to share'}
     >
